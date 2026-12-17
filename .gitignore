@@ -1,0 +1,7 @@
+node_modules/
+dist/
+# NI's built-in scripts, exported from the device (export_hardware_resources): reference only, not ours to publish
+reference/builtin-*/
+vst/build/
+vst/build-harness/
+vst/dist/

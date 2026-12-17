@@ -1,0 +1,84 @@
+#pragma once
+// The CC bridge: MIDI from the audio thread goes into a lock-free queue; a background thread
+// logs it, matches CCs against mappings.txt and sends set_parameter to Maschine's MCP server.
+//
+// The audio thread only ever calls push(): no locks, no allocation, no I/O.
+
+#include <juce_core/juce_core.h>
+
+#include <atomic>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct BridgeMapping
+{
+    int channel = 0;         // 1-16, 0 = any
+    int cc = 0;
+    int group = 1;           // 1-based, as in the mapper's text format
+    int sound = 0;           // 1-based, 0 = the group's own chain, -1 = '*' (not supported here)
+    int slot = 1;
+    int page = 0;            // 0 = not given
+    int knob = 0;            // 0 = not given
+    std::string param;
+    double min = 0.0, max = 1.0;
+    std::string text;        // the line as written, for the log
+
+    // runtime state (background thread only)
+    int pending = -1;        // newest CC value not yet sent
+    int sent = -1;           // last value sent
+    double lastSendMs = 0.0;
+    bool verified = false;
+    bool disabled = false;
+};
+
+std::optional<BridgeMapping> parseBridgeMapping (const std::string& line, std::string& error);
+
+class Bridge : private juce::Thread
+{
+public:
+    explicit Bridge (const juce::String& variant);
+    ~Bridge() override;
+
+    // Audio thread. Returns false if the queue was full (the message is counted as dropped).
+    bool push (uint8_t status, uint8_t d1, uint8_t d2) noexcept;
+
+private:
+    struct Msg { uint8_t status, d1, d2; };
+
+    void run() override;
+    void log (const juce::String& line);
+    void loadConfig (bool initial);
+    bool mcpConnect();
+    juce::var mcpCall (const juce::String& tool, const juce::var& args, juce::String& error, double& ms);
+    void handle (const Msg& m);
+    void sendPending();
+    bool verify (BridgeMapping& m);
+    void report();
+
+    juce::String variant;
+    juce::String instanceId;
+
+    juce::AbstractFifo fifo { 4096 };
+    std::vector<Msg> queue = std::vector<Msg> (4096);
+    std::atomic<uint64_t> dropped { 0 };
+
+    juce::File dir, logFile, mappingFile;
+    juce::Time mappingTime;
+    std::unique_ptr<juce::FileOutputStream> out;
+
+    std::string host = "127.0.0.1";
+    int port = 3019;
+    int ratePerSecond = 20;      // per mapping
+    bool logEveryMessage = true;
+    bool logCcOnly = false;
+    std::vector<BridgeMapping> mappings;
+
+    std::string session;
+    double backoffUntilMs = 0.0;
+    int rpcId = 1;
+
+    uint64_t received = 0, ccs = 0, calls = 0, failures = 0;
+    double callMsTotal = 0.0, callMsMax = 0.0;
+    double lastReportMs = 0.0;
+};

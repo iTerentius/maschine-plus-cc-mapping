@@ -1,0 +1,138 @@
+main {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.5rem;
+  text-align: left;
+}
+h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.6rem;
+}
+h2 {
+  font-size: 1.15rem;
+  margin: 0 0 0.75rem;
+}
+h3 {
+  font-size: 1rem;
+  margin: 1.25rem 0 0.5rem;
+}
+section {
+  border-top: 1px solid var(--line);
+  padding: 1.25rem 0;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.5rem 0;
+}
+.url {
+  width: 26rem;
+}
+.muted {
+  color: var(--muted);
+}
+.error {
+  color: var(--bad);
+}
+.warn {
+  color: var(--warn);
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.5rem 0;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+code {
+  font-size: 0.85rem;
+}
+.textedit textarea {
+  width: 100%;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+.file input {
+  display: none;
+}
+.file {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.35rem 0.7rem;
+  cursor: pointer;
+}
+.columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(10rem, 1fr)) 2fr;
+  gap: 0.5rem;
+}
+.columns ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: 22rem;
+  overflow: auto;
+}
+.columns li {
+  padding: 0.25rem 0.5rem;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+.columns li.head {
+  font-weight: 600;
+  cursor: default;
+  border-bottom: 1px solid var(--line);
+}
+.columns li.sel {
+  background: var(--accent-bg);
+}
+.columns li.page {
+  cursor: default;
+}
+.param {
+  padding: 0.1rem 0.5rem;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.param:hover {
+  background: var(--accent-bg);
+}
+.param.off {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.newmap {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.newmap input[size] {
+  width: auto;
+}
+.plan {
+  margin-top: 0.75rem;
+}
+.log {
+  background: var(--code-bg);
+  padding: 0.75rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}
+button.link {
+  background: none;
+  border: none;
+  color: var(--link);
+  padding: 0.2rem;
+  cursor: pointer;
+}

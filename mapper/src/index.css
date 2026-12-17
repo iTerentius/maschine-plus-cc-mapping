@@ -1,0 +1,33 @@
+:root {
+  font-family: system-ui, sans-serif;
+  line-height: 1.45;
+  color-scheme: light dark;
+  --line: #8884;
+  --muted: #888;
+  --bad: #d33;
+  --warn: #c80;
+  --link: #3a7bd5;
+  --accent-bg: #3a7bd533;
+  --code-bg: #8881;
+}
+body {
+  margin: 0;
+}
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
