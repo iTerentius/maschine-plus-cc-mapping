@@ -25,7 +25,10 @@ It makes no sound of its own. Two variants, to find out which kind Maschine send
 
 `Native Instruments/CC Bridge/` on the SD card (`/run/media/mmcblk0p1/...`):
 
-- `mappings.txt`: written as a template on first load; reread when it changes. Same lines as
+- `projects/<project name>.txt`: that project's mappings, used whenever that project is open
+  (the bridge checks the open project every 2 seconds). Written by the CC Bridge app.
+- `mappings.txt`: settings for all projects, and the mappings for projects without a file of
+  their own. Written as a template on first load. Files are reread when they change. Same lines as
   the mapper, plus settings:
   ```
   rate 20          # most updates per second, per mapping

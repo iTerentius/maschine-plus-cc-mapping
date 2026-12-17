@@ -12,6 +12,8 @@ docker run --rm -u "$(id -u):$(id -g)" \
   set -e
   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
   cmake --build build
+  # drop symbols the device never needs (about 12 MB -> 9.4 MB)
+  for so in build/*_artefacts/Release/VST3/*.vst3/Contents/x86_64-linux/*.so; do strip --strip-unneeded "$so"; done
   for so in build/*_artefacts/Release/VST3/*.vst3/Contents/x86_64-linux/*.so; do
     echo "== $so"
     echo "   newest glibc:     $(objdump -T "$so" | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -n 1)  (device: 2.35)"

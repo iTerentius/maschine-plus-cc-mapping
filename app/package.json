@@ -1,0 +1,71 @@
+{
+  "name": "cc-bridge",
+  "productName": "CC Bridge",
+  "version": "0.2.0",
+  "description": "Live MIDI CC control of Maschine+ parameters: set up the CC Bridge and map CCs per project.",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:ui": "tsc -b && vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:ui && npm run build:electron",
+    "resources": "node scripts/resources.mjs",
+    "dist:linux": "npm run resources && npm run build && electron-builder --linux AppImage",
+    "dist:mac": "npm run resources && npm run build && electron-builder --mac zip dmg --arm64",
+    "lint": "oxlint src electron"
+  },
+  "build": {
+    "appId": "local.mplustools.ccbridge",
+    "productName": "CC Bridge",
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": "device",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.music",
+      "identity": "-",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "CC Bridge talks to your Maschine+ on the local network.",
+        "NSBonjourServices": [
+          "_ssh._tcp"
+        ]
+      },
+      "hardenedRuntime": false
+    },
+    "linux": {
+      "category": "Audio",
+      "target": "AppImage"
+    },
+    "directories": {
+      "output": "release"
+    }
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "oxlint": "^1.98.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

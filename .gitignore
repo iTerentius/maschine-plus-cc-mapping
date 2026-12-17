@@ -5,3 +5,7 @@ reference/builtin-*/
 vst/build/
 vst/build-harness/
 vst/dist/
+app/release/
+app/dist-electron/
+# built by vst/build.sh, copied in by `npm run resources`
+app/resources/*.vst3/

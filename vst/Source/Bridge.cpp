@@ -4,6 +4,10 @@
 #include <regex>
 #include <unistd.h>
 
+#ifndef CCBRIDGE_VERSION
+ #define CCBRIDGE_VERSION "dev"
+#endif
+
 // ---------------------------------------------------------------------------------------------
 // Mapping lines: the CC Mapper's text format.
 //   ch 1 cc 74 -> group 2 / sound 3 / slot 1 / page 6 / knob 3 / "Cutoff" [0.2..0.8]
@@ -52,9 +56,12 @@ std::optional<BridgeMapping> parseBridgeMapping (const std::string& line, std::s
 static const char* configTemplate =
     "# CC Bridge: MIDI CC -> Maschine parameters, live.\n"
     "# One mapping per line, in the CC Mapper's format (numbers start at 1):\n"
-    "#   ch 1 cc 74 -> group 1 / sound 1 / slot 1 / page 4 / knob 6 / \"Cutoff\" [0..1]\n"
-    "#   cc 1 -> group 1 / slot 1 / page 1 / knob 1 / \"Mix\"      (group chain, any channel)\n"
-    "# 'sound *' is not supported by the bridge yet. This file is reread when it changes.\n"
+    "#   cc 21 -> group 1 / sound 1 / slot 1 / page 4 / knob 6 / \"Cutoff\" [0..1]\n"
+    "#   cc 22 -> group 1 / slot 1 / page 1 / knob 1 / \"Mix\"      (group chain)\n"
+    "# 'sound *' is not supported by the bridge yet. Files are reread when they change.\n"
+    "#\n"
+    "# Per project: projects/<project name>.txt holds that project's mappings and is used instead of\n"
+    "# the mappings in this file whenever that project is open. Settings below apply to all projects.\n"
     "#\n"
     "# Settings:\n"
     "#   rate 20          most updates per second, per mapping (each update is an undo step)\n"
@@ -114,20 +121,10 @@ void Bridge::log (const juce::String& line)
     out->flush();
 }
 
-void Bridge::loadConfig (bool initial)
+void Bridge::parseConfigFile (const juce::File& f, std::vector<BridgeMapping>& into, bool settingsOnly)
 {
-    if (! mappingFile.existsAsFile())
-    {
-        mappingFile.replaceWithText (configTemplate);
-        log ("wrote a template " + mappingFile.getFullPathName());
-    }
-    auto modified = mappingFile.getLastModificationTime();
-    if (! initial && modified == mappingTime) return;
-    mappingTime = modified;
-
-    std::vector<BridgeMapping> next;
     juce::StringArray lines;
-    mappingFile.readLines (lines);
+    f.readLines (lines);
     static const std::regex setting (R"(^\s*(host|port|rate|log)\s+(\S+)\s*$)", std::regex::icase);
     for (auto& l : lines)
     {
@@ -148,27 +145,68 @@ void Bridge::loadConfig (bool initial)
             }
             continue;
         }
+        if (settingsOnly) continue;
         std::string error;
         if (auto m = parseBridgeMapping (line, error))
-        {
-            // keep runtime state of mappings that didn't change
-            for (auto& old : mappings)
-                if (old.text == m->text)
-                {
-                    m->verified = old.verified;
-                    m->disabled = old.disabled;
-                    m->sent = old.sent;
-                    m->page = old.page; // filled in by verify()
-                    m->knob = old.knob;
-                }
-            next.push_back (*m);
-        }
+            into.push_back (*m);
         else
-            log ("mappings.txt: " + juce::String (error) + ": " + juce::String (line));
+            log (f.getFileName() + ": " + juce::String (error) + ": " + juce::String (line));
     }
+}
+
+// Reloads when mappings.txt or the open project's file changed, appeared or disappeared.
+// force: after a project switch, which also drops what verify() learned about the old project.
+void Bridge::loadConfig (bool force)
+{
+    if (! mappingFile.existsAsFile())
+    {
+        mappingFile.replaceWithText (configTemplate);
+        log ("wrote a template " + mappingFile.getFullPathName());
+    }
+    const auto globalTime = mappingFile.getLastModificationTime();
+    const bool projectExists = projectFile != juce::File() && projectFile.existsAsFile();
+    const auto projTime = projectExists ? projectFile.getLastModificationTime() : juce::Time();
+    if (! force && globalTime == mappingTime && projectExists == projectFileExisted && projTime == projectFileTime) return;
+    mappingTime = globalTime;
+    projectFileExisted = projectExists;
+    projectFileTime = projTime;
+
+    std::vector<BridgeMapping> next;
+    parseConfigFile (mappingFile, next, projectExists); // settings always; mappings only without a project file
+    if (projectExists) parseConfigFile (projectFile, next, false);
+
+    if (! force) // same project: keep what's known about mappings that didn't change
+        for (auto& m : next)
+            for (auto& old : mappings)
+                if (old.text == m.text)
+                {
+                    m.verified = old.verified;
+                    m.disabled = old.disabled;
+                    m.sent = old.sent;
+                    m.page = old.page; // filled in by verify()
+                    m.knob = old.knob;
+                }
     mappings = std::move (next);
-    log ("loaded " + juce::String ((int) mappings.size()) + " mapping(s); rate " + juce::String (ratePerSecond)
-         + "/s; log " + (logEveryMessage ? "all" : logCcOnly ? "cc" : "none") + "; MCP " + juce::String (host) + ":" + juce::String (port));
+    log ("loaded " + juce::String ((int) mappings.size()) + " mapping(s) from "
+         + (projectExists ? "projects/" + projectFile.getFileName() : juce::String ("mappings.txt"))
+         + "; rate " + juce::String (ratePerSecond) + "/s; log " + (logEveryMessage ? "all" : logCcOnly ? "cc" : "none"));
+}
+
+// Follows the open project: a different project means a different mapping file.
+void Bridge::checkProject()
+{
+    juce::String error;
+    double ms = 0;
+    auto res = mcpCall ("get_project", juce::var (new juce::DynamicObject()), error, ms);
+    if (error.isNotEmpty()) return;
+    auto name = res["name"].toString().toStdString();
+    if (name == projectName) return;
+    projectName = name;
+    auto safe = juce::File::createLegalFileName (juce::String (name)).trim();
+    projectFile = safe.isEmpty() ? juce::File() : dir.getChildFile ("projects").getChildFile (safe + ".txt");
+    log ("project: \"" + juce::String (name) + "\"; mappings in projects/" + safe + ".txt "
+         + (projectFile.existsAsFile() ? "(found)" : "(none yet, using mappings.txt)"));
+    loadConfig (true);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -208,16 +246,19 @@ bool Bridge::mcpConnect()
     params->setProperty ("capabilities", juce::var (new juce::DynamicObject()));
     auto* client = new juce::DynamicObject();
     client->setProperty ("name", "cc-bridge-" + variant);
-    client->setProperty ("version", "0.1.0");
+    client->setProperty ("version", CCBRIDGE_VERSION);
     params->setProperty ("clientInfo", juce::var (client));
 
     auto t0 = nowMs();
     auto r = httpPost (host, port, "/mcp", juce::JSON::toString (rpc (rpcId++, "initialize", juce::var (params)), true).toStdString(), "", 3000);
     if (r.status != 200)
     {
-        log ("MCP connect failed: " + juce::String (r.error.empty() ? "HTTP " + std::to_string (r.status) : r.error));
+        if (! connectFailLogged)
+            log ("MCP connect failed (retrying quietly): " + juce::String (r.error.empty() ? "HTTP " + std::to_string (r.status) : r.error));
+        connectFailLogged = true;
         return false;
     }
+    connectFailLogged = false;
     session = r.sessionId;
     httpPost (host, port, "/mcp", juce::JSON::toString (rpc (0, "notifications/initialized", {}), true).toStdString(), session, 3000);
     auto info = parseMessage (r)["result"]["serverInfo"];
@@ -414,10 +455,12 @@ void Bridge::report()
 
 void Bridge::run()
 {
-    log ("---- CC Bridge 0.1.0 (" + variant + ") started in process " + juce::String ((int) getpid()) + "; files in "
+    log ("---- CC Bridge " CCBRIDGE_VERSION " (" + variant + ") started in process " + juce::String ((int) getpid()) + "; files in "
          + dir.getFullPathName());
+    dir.getChildFile ("projects").createDirectory();
     loadConfig (true);
     mcpConnect();
+    checkProject();
 
     double lastConfigCheck = nowMs();
     uint64_t receivedAtLastReport = 0;
@@ -439,6 +482,7 @@ void Bridge::run()
         if (now - lastConfigCheck > 2000)
         {
             lastConfigCheck = now;
+            checkProject();
             loadConfig (false);
         }
         // Stats every 10 s while MIDI arrives, else every 5 minutes.

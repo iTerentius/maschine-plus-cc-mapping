@@ -48,7 +48,9 @@ private:
 
     void run() override;
     void log (const juce::String& line);
-    void loadConfig (bool initial);
+    void loadConfig (bool force);
+    void parseConfigFile (const juce::File& f, std::vector<BridgeMapping>& into, bool settingsOnly);
+    void checkProject();
     bool mcpConnect();
     juce::var mcpCall (const juce::String& tool, const juce::var& args, juce::String& error, double& ms);
     void handle (const Msg& m);
@@ -65,6 +67,11 @@ private:
 
     juce::File dir, logFile, mappingFile;
     juce::Time mappingTime;
+    std::string projectName;        // the open project, from get_project
+    juce::File projectFile;         // projects/<name>.txt, used when it exists
+    juce::Time projectFileTime;
+    bool projectFileExisted = false;
+    bool connectFailLogged = false;
     std::unique_ptr<juce::FileOutputStream> out;
 
     std::string host = "127.0.0.1";
