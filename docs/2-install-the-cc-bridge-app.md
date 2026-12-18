@@ -51,8 +51,48 @@ Mappings belong to a project: each project has its own list of which CC turns wh
 
 Now send those CCs on that channel from your Deluge, controller or software, to the Maschine+.
 
+**Your edits are kept on this computer** as you make them, per project. Switching tabs or
+projects, or closing the app, loses nothing: when you come back to a project with edits that
+aren't on the Maschine+ yet, the app brings them back and says so. Next to **Save to Maschine+**:
+
+- **Pull from Maschine+** replaces what's on screen with what's saved on the Maschine+.
+- **Export…** and **Import…** save and open mapping files anywhere, to keep sets or share them.
+- **Copy from another project…** brings in another project's mappings, for example after you
+  saved a project under a new name. The app checks every mapping against the project and marks any
+  whose knob is now something else.
+
 **Range** lets a CC cover only part of a knob: 0 – 0.8 means CC 127 turns it to 80 %, handy for
 feedback or resonance that gets harsh at the top.
+
+## What MIDI can and can't do
+
+**One channel, up to 128 CCs, anywhere in the project.**
+
+- All your CCs come in on **one control channel**: the one you chose for the CC Control group.
+  Maschine hands every message to the plug-in as channel 1, so it can't tell channels apart; the
+  CC Control group's channel setting is what decides which MIDI gets through.
+- Each CC can point at **any group, the group's own chain or any of its sounds, any slot, any
+  automatable parameter**. One channel can drive instruments and effects in every group at once:
+  CC 21 → Phasis feedback on group 1, CC 22 → a filter cutoff on a sound in group 2, and so on.
+- **One CC can move several knobs**: map the same CC twice (the app warns, but allows it). Each
+  can have its own range.
+- **Not the master chain**, yet: only groups and sounds.
+- In practice about **110 CCs** are free. The app's suggestions skip numbers other gear reacts to:
+  0 and 32 (bank select), 1, 2, 7, 10, 11, 64–67 (pedals) and 120–127 (channel mode). Don't use
+  120–127 even by hand.
+- **Only CC** is mapped. Notes, pitch bend and aftertouch show up in the Log and do nothing else.
+
+**Speed.** Each mapping updates at most 20 times a second (the `rate` setting in `mappings.txt`),
+sending only the newest value, so very fast sweeps can sound a little stepped. Updates go one after
+another at about 9 ms each, roughly 100 a second in total: about **five CCs sweeping at the same
+time** is the most before moves get coarser. Occasional moves on many CCs are no problem.
+
+**Side effects.** Every update is an undo step, and the project shows unsaved changes after any CC
+moves. Save before you play.
+
+**Why the CC Control group.** Maschine sends MIDI only to the instrument in a sound's first slot,
+never to effects, and its own modules don't respond to CC in standalone mode (no MIDI learn). The
+group holds the plug-in as that instrument; the plug-in turns each CC into a parameter change.
 
 ## If something doesn't work
 
@@ -66,4 +106,6 @@ feedback or resonance that gets harsh at the top.
 - **A mapping says its knob is something else now**: the project changed (an effect moved to
   another slot). Remove the mapping and pick the parameter again.
 - **Renamed the project (Save As)?** Mappings are stored under the project's name, so the new name
-  starts with none. Add them again, or ask whoever set this up to copy the file.
+  starts with none: use **Copy from another project…** and pick the old name, then save.
+- **Test is greyed out**: it needs the Maschine+ on a USB cable. Over Wi-Fi there's no MIDI to the
+  Maschine+; everything else works.

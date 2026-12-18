@@ -26,10 +26,18 @@ export function Mappings() {
   const [cc, setCc] = useState('')
   const [busy, setBusy] = useState('')
   const [msg, setMsg] = useState<{ kind: 'ok' | 'error' | 'warn'; text: string } | null>(null)
+  // Confirmations go away by themselves; warnings and errors stay until closed
+  useEffect(() => {
+    if (msg?.kind !== 'ok') return
+    const t = setTimeout(() => setMsg(null), 4000)
+    return () => clearTimeout(t)
+  }, [msg])
   const [midiOut, setMidiOut] = useState<MIDIOutput | null>(null)
   const [rawMidi, setRawMidi] = useState<string | null>(null)
   const canTest = !!midiOut || !!rawMidi
   const projectName = useRef<string | null>(null)
+  const [problems, setProblems] = useState<Record<string, string>>({}) // mapping id → what's wrong on the device
+  const [others, setOthers] = useState<{ name: string; local: boolean; device: boolean }[] | null>(null)
 
   const text = useMemo(() => (project ? writeMappingFile(project.name, rows, other) : ''), [project, rows, other])
   const dirty = project != null && text !== savedText
@@ -66,21 +74,102 @@ export function Mappings() {
     return null
   }
 
+  /** Checks each mapping against the project as it is now: is that knob still that parameter? */
+  const verify = async (rs: Row[]) => {
+    const found: Record<string, string> = {}
+    for (const r of rs) {
+      const m = r.mapping
+      if (m.page == null || m.knob == null || m.sound === '*') continue
+      try {
+        const res = await api.mcp<{ module?: string; pages: { parameters: { index: number; name: string }[] }[] }>('get_parameters', {
+          ...targetArgs(m),
+          page_index: m.page - 1,
+        })
+        const p = res.pages[0]?.parameters.find((x) => x.index === m.knob! - 1)
+        if (!p) found[m.id] = `nothing at page ${m.page} knob ${m.knob} of ${res.module ?? 'that slot'} now`
+        else if (p.name.toLowerCase() !== m.param.toLowerCase()) found[m.id] = `that knob is "${p.name}" now, not "${m.param}"`
+      } catch (e) {
+        found[m.id] = (e as Error).message.replace(/^get_parameters: /, '')
+      }
+    }
+    setProblems(found)
+  }
+
+  /** Puts a mapping file's contents on screen (replacing what's there) and checks it. */
+  const show = (name: string, fileText: string) => {
+    const parsed = readMappingFile(fileText)
+    setRows(parsed.rows)
+    setOther(parsed.other)
+    setCc(String(nextCc(parsed.rows)))
+    setPicked(null)
+    if (parsed.errors.length) setMsg({ kind: 'warn', text: `Some lines in ${name} couldn't be read: ${parsed.errors.join('; ')}` })
+    verify(parsed.rows)
+    return parsed.rows.length
+  }
+
   const load = () =>
     run('Loading the project…', async () => {
       const p = await api.mcp<Project>('get_project')
+      const c = await findControl()
+      const f = await api.readMappings(p.name)
+      const onDevice = readMappingFile(f.text)
+      const deviceText = writeMappingFile(p.name, f.exists ? onDevice.rows : [], f.exists ? onDevice.other : [])
+      const local = await api.localRead(p.name)
+      // everything at once, so the local copy is never written for a half-loaded project
       setProject(p)
       projectName.current = p.name
-      setControl(await findControl())
-      const f = await api.readMappings(p.name)
+      setControl(c)
       setFileInfo({ path: f.path, exists: f.exists })
-      const parsed = readMappingFile(f.text)
-      setRows(parsed.rows)
-      setOther(parsed.other)
-      setSavedText(f.exists ? writeMappingFile(p.name, parsed.rows, parsed.other) : writeMappingFile(p.name, [], []))
-      setCc(String(nextCc(parsed.rows)))
-      setPicked(null)
-      if (parsed.errors.length) setMsg({ kind: 'warn', text: `Some lines in the file couldn't be read: ${parsed.errors.join('; ')}` })
+      setSavedText(deviceText)
+      setOthers(null)
+      if (local && local !== deviceText) {
+        show('the copy on this computer', local)
+        setMsg({ kind: 'warn', text: "Restored edits from this computer that aren't on the Maschine+ yet. Save to send them, or Pull from Maschine+ to drop them." })
+      } else show('the file on the Maschine+', deviceText)
+    })
+
+  // Keep this computer's copy up to date as you edit
+  useEffect(() => {
+    if (!project) return
+    const t = setTimeout(() => api.localWrite(project.name, text).catch(() => {}), 400)
+    return () => clearTimeout(t)
+  }, [project, text])
+
+  const pull = () => {
+    if (dirty && !window.confirm("Replace your edits with what's on the Maschine+?")) return
+    run('Pulling from the Maschine+…', async () => {
+      if (!project) return
+      const f = await api.readMappings(project.name)
+      const onDevice = readMappingFile(f.text)
+      const deviceText = writeMappingFile(project.name, f.exists ? onDevice.rows : [], f.exists ? onDevice.other : [])
+      setSavedText(deviceText)
+      setFileInfo({ path: f.path, exists: f.exists })
+      const n = show('the file on the Maschine+', deviceText)
+      setMsg({ kind: 'ok', text: f.exists ? `Pulled ${n} mapping${n === 1 ? '' : 's'} from the Maschine+.` : 'The Maschine+ has no mappings for this project yet.' })
+    })
+  }
+
+  const exportFile = () =>
+    run('Exporting…', async () => {
+      if (!project) return
+      const path = await api.exportFile(project.name, text)
+      if (path) setMsg({ kind: 'ok', text: `Exported to ${path}` })
+    })
+
+  const importFile = () =>
+    run('Importing…', async () => {
+      const f = await api.importFile()
+      if (!f) return
+      if (rows.length && !window.confirm(`Replace the ${rows.length} mapping(s) here with ${f.name}?`)) return
+      const n = show(f.name, f.text)
+      setMsg({ kind: 'ok', text: `Imported ${n} mapping${n === 1 ? '' : 's'} from ${f.name}. Check them, then Save to Maschine+.` })
+    })
+
+  const copyFrom = (name: string) =>
+    run(`Copying from "${name}"…`, async () => {
+      if (rows.length && !window.confirm(`Replace the ${rows.length} mapping(s) here with those of "${name}"?`)) return
+      const n = show(`"${name}"`, await api.readProject(name))
+      setMsg({ kind: 'ok', text: `Copied ${n} mapping${n === 1 ? '' : 's'} from "${name}". Check them, then Save to Maschine+.` })
     })
 
   useEffect(() => {
@@ -175,8 +264,15 @@ export function Mappings() {
       .catch(() => setMidiOut(null))
   }, [])
 
+  // Never let a test hang the screen: give up after 20 s
+  const withTimeout = <T,>(p: Promise<T>, ms: number, what: string) =>
+    Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what} took too long and was stopped.`)), ms))])
+
   const test = (row: Row) =>
-    run(`Testing CC ${row.mapping.cc}…`, async () => {
+    run(`Testing CC ${row.mapping.cc}…`, () => withTimeout(testSweep(row), 20000, 'The test'))
+
+  const testSweep = async (row: Row) => {
+    {
       if (!canTest || !control) return
       const m = row.mapping
       const where = { ...targetArgs(m), page_index: (m.page ?? 1) - 1 }
@@ -194,7 +290,8 @@ export function Mappings() {
       }
       if (param) await api.mcp('set_parameter', { ...where, parameter_index: param.index, value: param.value })
       setMsg({ kind: 'ok', text: `Swept CC ${m.cc} up and down and put "${m.param}" back to ${param?.display ?? 'where it was'}. Check the Log tab if nothing moved.` })
-    })
+    }
+  }
 
   if (!project) return <p className="muted">{busy || msg?.text}</p>
 
@@ -213,7 +310,7 @@ export function Mappings() {
       </div>
       {otherProject && (
         <p className="warn">
-          The Maschine+ now has "{otherProject}" open. {dirty ? 'Save or drop your changes here, then ' : ''}
+          The Maschine+ now has "{otherProject}" open. {dirty ? "Your edits here are kept on this computer; " : ''}
           <button className="link" onClick={load}>
             switch to it
           </button>
@@ -256,7 +353,10 @@ export function Mappings() {
         <div className="row spread">
           <h3>Mappings</h3>
           <div className="row">
-            {dirty && <span className="warn">Not saved</span>}
+            {dirty && <span className="warn">Not on the Maschine+ yet</span>}
+            <button onClick={pull} disabled={!!busy} title="Replace what's here with the mappings saved on the Maschine+">
+              Pull from Maschine+
+            </button>
             <button className="primary" onClick={save} disabled={!dirty || !!busy}>
               Save to Maschine+
             </button>
@@ -297,7 +397,7 @@ export function Mappings() {
                         {groupName(m.group) ? ` (${groupName(m.group)})` : ''} / {m.sound == null ? 'group chain' : `sound ${m.sound}`} / slot {m.slot}
                         {m.page != null ? ` / page ${m.page} knob ${m.knob}` : ''}
                       </div>
-                      {problem && <div className="error small">{problem}</div>}
+                      {(problem || problems[m.id]) && <div className="error small">{problem || problems[m.id]}</div>}
                     </td>
                     <td className="range">
                       <input className="num" type="number" step={0.05} min={0} max={1} value={m.min} onChange={(e) => update(m.id, { min: Math.max(0, Math.min(1, Number(e.target.value))) })} />
@@ -322,13 +422,50 @@ export function Mappings() {
             </tbody>
           </table>
         )}
-        {fileInfo && <p className="muted small">File on the SD card: {fileInfo.exists ? fileInfo.path : `${fileInfo.path} (created when you save)`}</p>}
+        <div className="row">
+          <button onClick={exportFile} disabled={!!busy || rows.length === 0}>
+            Export…
+          </button>
+          <button onClick={importFile} disabled={!!busy}>
+            Import…
+          </button>
+          <select
+            value=""
+            disabled={!!busy}
+            onFocus={() => others === null && api.listProjects().then(setOthers).catch(() => setOthers([]))}
+            onMouseDown={() => others === null && api.listProjects().then(setOthers).catch(() => setOthers([]))}
+            onChange={(e) => e.target.value && copyFrom(e.target.value)}
+          >
+            <option value="">Copy from another project…</option>
+            {(others ?? [])
+              .filter((o) => o.name !== project.name)
+              .map((o) => (
+                <option key={o.name} value={o.name}>
+                  {o.name} {o.local && o.device ? '' : o.local ? '(this computer)' : '(Maschine+)'}
+                </option>
+              ))}
+            {others === null && <option disabled>loading…</option>}
+          </select>
+        </div>
+        {fileInfo && (
+          <p className="muted small">
+            On the Maschine+: {fileInfo.exists ? fileInfo.path : `${fileInfo.path} (created when you save)`}. A copy is kept on this computer as you edit.
+          </p>
+        )}
       </section>
 
       <section>
         <h3>Add a mapping</h3>
         <p className="muted small">Pick a parameter from the project. Only parameters the Maschine+ can automate are clickable.</p>
-        <Picker client={mcpClient} onPick={setPicked} />
+        <Picker
+          client={mcpClient}
+          onPick={setPicked}
+          hiddenGroups={async () => {
+            const c = await findControl()
+            setControl(c)
+            return c ? [c.group0] : []
+          }}
+        />
         {picked && (
           <div className="newmap row">
             <span>
@@ -347,7 +484,16 @@ export function Mappings() {
         )}
       </section>
 
-      {(busy || msg) && <div className={`status ${msg?.kind ?? ''}`}>{busy || msg?.text}</div>}
+      {(busy || msg) && (
+        <div className={`status ${busy ? '' : (msg?.kind ?? '')}`} role="status">
+          <span>{busy || msg?.text}</span>
+          {!busy && msg && (
+            <button className="link close" onClick={() => setMsg(null)} aria-label="Close">
+              ✕
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

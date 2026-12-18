@@ -132,7 +132,12 @@ export default function App() {
           </nav>
           <main>
             {tab === 'setup' && <Setup status={status} refresh={refresh} />}
-            {tab === 'mappings' && ready && <Mappings />}
+            {/* kept alive when hidden, so edits survive switching tabs */}
+            {ready && (
+              <div hidden={tab !== 'mappings'}>
+                <Mappings />
+              </div>
+            )}
             {tab === 'log' && <Log />}
           </main>
         </>

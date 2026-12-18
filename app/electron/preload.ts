@@ -30,6 +30,12 @@ const api = {
   readLog: (lines: number) => invoke<string>('log:read', lines),
   groupPath: () => invoke<string>('group:path'),
   rawMidi: () => invoke<string | null>('midi:raw'),
+  localRead: (project: string) => invoke<string | null>('local:read', project),
+  localWrite: (project: string, text: string) => invoke<boolean>('local:write', project, text),
+  listProjects: () => invoke<{ name: string; local: boolean; device: boolean }[]>('projects:list'),
+  readProject: (project: string) => invoke<string>('projects:read', project),
+  exportFile: (suggested: string, text: string) => invoke<string | null>('file:export', suggested, text),
+  importFile: () => invoke<{ name: string; text: string } | null>('file:import'),
   rawSweep: (channel: number, cc: number) => invoke<boolean>('midi:sweep', channel, cc),
 }
 

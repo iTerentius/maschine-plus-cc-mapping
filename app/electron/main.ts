@@ -1,6 +1,7 @@
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron'
-import { join } from 'node:path'
-import { Device, GROUP_PATH, PLUGIN_NAME, checkHost, projectMappingPath } from './device'
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { BRIDGE_DIR, Device, GROUP_PATH, PLUGIN_NAME, checkHost, legalFileName, projectMappingPath, q } from './device'
 import { McpClient } from './mcp'
 
 // USB links first (fixed addresses, no name lookup), then the network name. One Maschine+ on a USB
@@ -124,31 +125,150 @@ handle('mappings:write', async (project: string, text: string) => need().writeMa
 handle('log:read', async (lines: number) => need().readLog(lines))
 handle('group:path', async () => GROUP_PATH)
 
-// Linux: Chromium's Web MIDI doesn't list USB devices there, so the Test sweep can go straight to
-// the Maschine+'s raw MIDI device (/dev/snd/midiC<card>D0). On a Mac, Web MIDI (CoreMIDI) is used.
-async function rawMidiPath(): Promise<string | null> {
+// --- mappings kept on this computer ----------------------------------------------------------
+// One file per project in the app's user-data folder, same format as on the SD card. Kept up to
+// date as you edit, so nothing is lost when you switch tabs, projects, or close the app.
+const localDir = () => {
+  const d = join(app.getPath('userData'), 'mappings')
+  mkdirSync(d, { recursive: true })
+  return d
+}
+const localPath = (project: string) => join(localDir(), `${legalFileName(project) || '_'}.txt`)
+const projectFromText = (text: string, fallback: string) => text.match(/^# CC Bridge mappings for "(.*)"/m)?.[1] ?? fallback
+
+handle('local:read', async (project: string) => {
+  try {
+    return readFileSync(localPath(project), 'utf8')
+  } catch {
+    return null
+  }
+})
+handle('local:write', async (project: string, text: string) => {
+  writeFileSync(localPath(project), text)
+  return true
+})
+/** Every project with mappings, on this computer and on the Maschine+. */
+handle('projects:list', async () => {
+  const out = new Map<string, { name: string; local: boolean; device: boolean }>()
+  for (const f of readdirSync(localDir()).filter((f) => f.endsWith('.txt'))) {
+    const p = join(localDir(), f)
+    if (!statSync(p).isFile()) continue
+    const name = projectFromText(readFileSync(p, 'utf8'), f.slice(0, -4))
+    out.set(legalFileName(name), { name, local: true, device: false })
+  }
+  if (device) {
+    const r = await device.sh(`ls ${q(`${BRIDGE_DIR}/projects`)}`)
+    for (const f of r.code === 0 ? r.stdout.split('\n').filter((x) => x.endsWith('.txt')) : []) {
+      const key = f.slice(0, -4)
+      const e = out.get(key)
+      if (e) e.device = true
+      else out.set(key, { name: key, local: false, device: true })
+    }
+  }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name))
+})
+/** Another project's mappings: this computer's copy if there is one, else the device's. */
+handle('projects:read', async (project: string) => {
+  try {
+    return readFileSync(localPath(project), 'utf8')
+  } catch {
+    return (await need().readMappings(project)).text
+  }
+})
+
+// --- export / import with the system's file dialogs ------------------------------------------
+handle('file:export', async (suggested: string, text: string) => {
+  const win = BrowserWindow.getAllWindows()[0]
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Export mappings',
+    defaultPath: join(app.getPath('documents'), `${legalFileName(suggested) || 'mappings'}.txt`),
+    filters: [{ name: 'CC Bridge mappings', extensions: ['txt'] }],
+  })
+  if (r.canceled || !r.filePath) return null
+  writeFileSync(r.filePath, text)
+  return r.filePath
+})
+handle('file:import', async () => {
+  const win = BrowserWindow.getAllWindows()[0]
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Import mappings',
+    defaultPath: app.getPath('documents'),
+    filters: [{ name: 'CC Bridge mappings', extensions: ['txt'] }],
+    properties: ['openFile'],
+  })
+  if (r.canceled || !r.filePaths[0]) return null
+  return { name: basename(r.filePaths[0]), text: readFileSync(r.filePaths[0], 'utf8') }
+})
+
+// Linux: Chromium's Web MIDI doesn't list USB devices there, so the Test sweep is sent from here.
+// First choice is the ALSA sequencer (aseqsend, from alsa-utils): it shares the port with other
+// programs, such as SuperCollider. Opening the raw device (/dev/snd/midiC<card>D0) instead waits
+// for as long as anything else has the port, so that's only the fallback, and opened non-blocking.
+// On a Mac, Web MIDI (CoreMIDI) is used in the window.
+type MidiRoute = { kind: 'seq'; port: string } | { kind: 'raw'; path: string }
+
+async function linuxMidiRoute(): Promise<MidiRoute | null> {
   if (process.platform !== 'linux') return null
+  const { execFile } = await import('node:child_process')
+  const seqPort = await new Promise<string | null>((resolve) =>
+    execFile('aseqsend', ['-l'], { timeout: 3000 }, (err, stdout) => {
+      if (err) return resolve(null)
+      // " 20:0    MASCHINE Plus    MASCHINE Plus MIDI 1"
+      const m = stdout.match(/^\s*(\d+:\d+)\s+.*MASCHINE Plus/im)
+      resolve(m ? m[1] : null)
+    }),
+  )
+  if (seqPort) return { kind: 'seq', port: seqPort }
   const { readFileSync, existsSync } = await import('node:fs')
   try {
-    const cards = readFileSync('/proc/asound/cards', 'utf8')
-    const m = cards.match(/^\s*(\d+)\s+\[[^\]]*\]:.*MASCHINE Plus/im)
+    const m = readFileSync('/proc/asound/cards', 'utf8').match(/^\s*(\d+)\s+\[[^\]]*\]:.*MASCHINE Plus/im)
     const path = m ? `/dev/snd/midiC${m[1]}D0` : null
-    return path && existsSync(path) ? path : null
+    return path && existsSync(path) ? { kind: 'raw', path } : null
   } catch {
     return null
   }
 }
-handle('midi:raw', async () => rawMidiPath())
+
+handle('midi:raw', async () => {
+  const r = await linuxMidiRoute()
+  return r ? (r.kind === 'seq' ? `ALSA sequencer ${r.port}` : r.path) : null
+})
+
 handle('midi:sweep', async (channel: number, cc: number) => {
-  const path = await rawMidiPath()
-  if (!path) throw new Error('No Maschine+ MIDI port: connect it by USB.')
-  const { open } = await import('node:fs/promises')
-  const f = await open(path, 'w')
-  try {
-    const values = [...Array.from({ length: 64 }, (_, i) => i * 2), ...Array.from({ length: 64 }, (_, i) => 127 - i * 2)]
+  const route = await linuxMidiRoute()
+  if (!route) throw new Error('No Maschine+ MIDI port: connect it by USB.')
+  const values = [...Array.from({ length: 64 }, (_, i) => i * 2), ...Array.from({ length: 64 }, (_, i) => 127 - i * 2)]
+  const status = 0xb0 | (channel & 0x0f)
+  const pause = () => new Promise((r) => setTimeout(r, 25))
+
+  if (route.kind === 'seq') {
+    const { execFile } = await import('node:child_process')
+    const hex = (b: number) => b.toString(16).padStart(2, '0')
     for (const v of values) {
-      await f.write(Buffer.from([0xb0 | (channel & 0x0f), cc & 0x7f, v]))
-      await new Promise((r) => setTimeout(r, 25))
+      await new Promise<void>((resolve, reject) =>
+        execFile('aseqsend', ['-p', route.port, `${hex(status)} ${hex(cc & 0x7f)} ${hex(v)}`], { timeout: 2000 }, (err, _o, stderr) =>
+          err ? reject(new Error(`aseqsend: ${stderr.trim() || err.message}`)) : resolve(),
+        ),
+      )
+      await pause()
+    }
+    return true
+  }
+
+  const { open } = await import('node:fs/promises')
+  const { constants } = await import('node:fs')
+  let f
+  try {
+    f = await open(route.path, constants.O_WRONLY | constants.O_NONBLOCK)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EBUSY')
+      throw new Error('Another program (SuperCollider, a DAW, …) has the Maschine+ MIDI port. Close it, or install alsa-utils so the app can share the port.')
+    throw e
+  }
+  try {
+    for (const v of values) {
+      await f.write(Buffer.from([status, cc & 0x7f, v]))
+      await pause()
     }
   } finally {
     await f.close()

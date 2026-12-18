@@ -67,7 +67,7 @@ nav button.sel {
   margin-left: 0.3rem;
 }
 main {
-  padding: 1.25rem;
+  padding: 1.25rem 1.25rem 6rem; /* room at the bottom, so nothing ends up under a status message */
   max-width: 1100px;
   width: 100%;
   box-sizing: border-box;
@@ -193,14 +193,26 @@ td.actions {
   border-radius: 8px;
   background: var(--accent-bg);
 }
+/* Status messages: a small card in the bottom-right corner, clear of the picker and the Add bar */
 .status {
-  position: sticky;
-  bottom: 0.75rem;
-  margin-top: 1rem;
-  padding: 0.6rem 0.9rem;
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  max-width: 26rem;
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  padding: 0.6rem 0.8rem;
   border-radius: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
+  box-shadow: 0 6px 24px #0008;
+  font-size: 0.9rem;
+  z-index: 10;
+}
+.status .close {
+  padding: 0 0.2rem;
+  color: var(--muted);
 }
 .status.ok {
   border-color: var(--ok);

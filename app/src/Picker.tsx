@@ -11,8 +11,18 @@ export type PickedTarget = { group: number; sound: number | null; slot: number; 
 
 type Client = { call: <T = any>(tool: string, args?: object) => Promise<T> }
 
-export function Picker({ client, onPick }: { client: Client; onPick: (t: PickedTarget) => void }) {
+/** hiddenGroups: 0-based indexes of groups to leave out of the list (the app hides the CC Control group). */
+export function Picker({
+  client,
+  onPick,
+  hiddenGroups,
+}: {
+  client: Client
+  onPick: (t: PickedTarget) => void
+  hiddenGroups?: () => Promise<number[]>
+}) {
   const [groups, setGroups] = useState<Group[] | null>(null)
+  const [hidden, setHidden] = useState(0)
   const [group, setGroup] = useState<Group | null>(null)
   const [sounds, setSounds] = useState<Sound[]>([])
   const [sound, setSound] = useState<Sound | null | 'group'>(null)
@@ -37,7 +47,10 @@ export function Picker({ client, onPick }: { client: Client; onPick: (t: PickedT
   const loadGroups = () =>
     run(async () => {
       const r = await client.call<{ groups: Group[] }>('list_groups')
-      setGroups(r.groups)
+      const skip = hiddenGroups ? await hiddenGroups() : []
+      const shown = r.groups.filter((g) => !skip.includes(g.index))
+      setHidden(r.groups.length - shown.length)
+      setGroups(shown)
       setGroup(null)
       setSound(null)
       setSlot(null)
@@ -82,6 +95,7 @@ export function Picker({ client, onPick }: { client: Client; onPick: (t: PickedT
           {groups ? 'Reload project' : 'Browse project'}
         </button>
         {busy && <span className="muted">loading…</span>}
+        {groups && hidden > 0 && !busy && <span className="muted small">The CC Control group is left out: it has nothing to map.</span>}
         {err && <span className="error">{err}</span>}
       </div>
       {groups && (

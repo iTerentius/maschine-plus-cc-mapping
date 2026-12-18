@@ -73,3 +73,13 @@ Export: 1213 files to `/run/media/mmcblk0p1/Native Instruments/Maschine Resource
 - Updating a custom VST: rescan + project reload is not enough. Maschine keeps the old `.so`
   mapped (`/proc/778/maps` shows it `(deleted)`); the new build loads after Maschine restarts.
 - Confirmed working from SuperCollider (2026-12-17): CC 21 -> Grain Kit Phasis Feedback.
+
+### Bridge limits (summary, 2026-12-17)
+
+- One control channel per project (the CC Control sound's MIDI input); the plug-in sees ch 1 only.
+- Mappings reach any group chain or sound chain, any slot, any automatable parameter. Not the
+  master chain (the bridge only builds group/sound addresses). One CC may drive several targets.
+- Usable CCs: about 110. Avoid 120-127 (channel mode); the app skips 0, 1, 2, 7, 10, 11, 32, 64-67.
+- Throughput: set_parameter calls are serial, ~9 ms each, so ~100/s total; at rate 20/s per
+  mapping about five CCs can sweep at once at full rate.
+- Only CC is mapped; notes, pitch bend and aftertouch are logged only.
