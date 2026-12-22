@@ -3,13 +3,17 @@
 Tools for driving a Maschine+ (firmware 2.4.0+, Maschine 3.7.3) through its MCP server, as the
 sound engine and stem renderer of a Deluge-centred standalone rig.
 
-- `app/`: **CC Bridge app** (Mac, Linux): sets up the bridge on a Maschine+ and edits per-project
-  CC mappings. For players: [docs/1-set-up-your-maschine-plus.md](docs/1-set-up-your-maschine-plus.md),
+- `app/`: **CC Bridge app** (Mac, Linux): sets up the bridge on a Maschine+, edits per-project
+  CC mappings and **macros** (one knob, several parameters, each over its own part of the knob),
+  and **Grab** turns the last N bars played on any MIDI input into exact-length
+  Maschine patterns. For players: [docs/1-set-up-your-maschine-plus.md](docs/1-set-up-your-maschine-plus.md),
   [docs/2-install-the-cc-bridge-app.md](docs/2-install-the-cc-bridge-app.md).
 - `mapper/`: **CC Mapper**, a small React app that maps MIDI CC lanes onto Maschine parameters and
   writes them into a pattern as Maschine modulation.
 - `vst/`: **CC Bridge Inst**, the VST3 on the Maschine+ that turns incoming CCs into parameter
   changes through the device's own MCP server. See `vst/README.md`.
+- `fx/`: **MPlus FX**, effect plug-ins ported from SuperCollider (Greyhole, Crumb, Shimmer,
+  PitchGate), written in Faust and built as Maschine+ VST3s. See `fx/README.md`.
 - `sc/cc-bridge-test.scd`: SuperCollider snippet that drives the bridge (CC 21 -> Phasis Feedback).
 - `tools/mcpcall.sh`: call one MCP tool from the shell.
 - `NOTES.md`: what has been found out about the device so far.

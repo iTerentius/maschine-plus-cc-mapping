@@ -1,0 +1,110 @@
+// Loads a built VST3 the way a host does: lists its parameters, checks state save/restore,
+// renders a test signal through it and times the processing.
+// Usage: fx_host <bundle.vst3> [out.wav|-] [param=value ...]
+//   param is the parameter name without spaces, any case (delaytime=0.5, bit8=-1); value is in
+//   the parameter's own units. The test signal: a 110 Hz saw at -6 dB with a noise burst each
+//   half second, 6 s long. FX_SR and FX_BLOCK set the sample rate and block size. Exit 1 on NaN/inf, silence or a failed state round trip.
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <chrono>
+
+static juce::String key (const juce::String& s) { return s.toLowerCase().retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789"); }
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    if (argc < 2) { std::puts ("usage: fx_host <bundle.vst3> [out.wav|-] [param=value ...]"); return 2; }
+    juce::VST3PluginFormat format;
+    juce::OwnedArray<juce::PluginDescription> found;
+    format.findAllTypesForFile (found, argv[1]);
+    if (found.isEmpty()) { std::puts ("FAIL: no plug-in in bundle"); return 1; }
+    auto d = *found[0];
+
+    // FX_SR / FX_BLOCK override the sample rate and block size (defaults 48000 / 128)
+    const double sr = std::getenv ("FX_SR") ? std::atof (std::getenv ("FX_SR")) : 48000.0;
+    const int block = std::getenv ("FX_BLOCK") ? std::atoi (std::getenv ("FX_BLOCK")) : 128;
+    juce::String err;
+    auto p = format.createInstanceFromDescription (d, sr, block, err);
+    if (!p) { std::printf ("FAIL: %s\n", err.toRawUTF8()); return 1; }
+    auto& ps = p->getParameters();
+    const bool quiet = argc > 3;
+    if (! quiet)
+    {
+        std::printf ("plug-in: %s by %s\n", d.name.toRawUTF8(), d.manufacturerName.toRawUTF8());
+        for (int i = 0; i < ps.size(); ++i)
+            std::printf ("  %2d %-12s %s%s\n", i, ps[i]->getName (20).toRawUTF8(), ps[i]->getCurrentValueAsText().toRawUTF8(),
+                         ps[i]->getNumSteps() < 100 ? juce::String::formatted ("  (%d steps)", ps[i]->getNumSteps()).toRawUTF8() : "");
+    }
+
+    // state round trip on the first two parameters
+    ps[0]->setValueNotifyingHost (0.25f); ps[1]->setValueNotifyingHost (0.75f);
+    juce::MemoryBlock st; p->getStateInformation (st);
+    ps[0]->setValueNotifyingHost (0.9f); ps[1]->setValueNotifyingHost (0.1f);
+    p->setStateInformation (st.getData(), (int) st.getSize());
+    const bool stateOk = std::abs (ps[0]->getValue() - 0.25f) < 0.02f && std::abs (ps[1]->getValue() - 0.75f) < 0.02f;
+    for (auto* q : ps) q->setValueNotifyingHost (q->getDefaultValue());
+
+    juce::String settings;
+    for (int a = 3; a < argc; ++a)
+    {
+        auto arg = juce::String (argv[a]);
+        auto name = key (arg.upToFirstOccurrenceOf ("=", false, false));
+        auto value = arg.fromFirstOccurrenceOf ("=", false, false);
+        bool ok = false;
+        for (auto* q : ps)
+            if (key (q->getName (40)) == name)
+            {
+                q->setValueNotifyingHost (q->getValueForText (value));
+                settings << q->getName (20) << "=" << q->getCurrentValueAsText() << " ";
+                ok = true;
+            }
+        if (! ok) { std::printf ("FAIL: no parameter %s\n", name.toRawUTF8()); return 1; }
+    }
+
+    p->setPlayConfigDetails (2, 2, sr, block);
+    p->prepareToPlay (sr, block);
+    const int total = (int) (sr * 6);
+    juce::AudioBuffer<float> outAll (2, total), buf (2, block);
+    juce::MidiBuffer midi; juce::Random rng (1);
+    double secs = 0, phase = 0; float peak = 0; bool finite = true;
+    for (int pos = 0; pos < total; pos += block)
+    {
+        for (int i = 0; i < block; ++i)
+        {
+            const int t = pos + i;
+            phase += 110.0 / sr; phase -= std::floor (phase);
+            float x = (float) (phase * 2 - 1) * 0.5f;
+            if (t % (int) (sr / 2) < (int) (sr * 0.03)) x += (rng.nextFloat() * 2 - 1) * 0.4f;
+            buf.setSample (0, i, x); buf.setSample (1, i, x);
+        }
+        auto t0 = std::chrono::steady_clock::now();
+        p->processBlock (buf, midi);
+        secs += std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < block && pos + i < total; ++i)
+            {
+                float v = buf.getSample (ch, i);
+                if (! std::isfinite (v)) finite = false;
+                peak = std::max (peak, std::abs (v));
+                outAll.setSample (ch, pos + i, v);
+            }
+    }
+    const float rmsL = outAll.getRMSLevel (0, 0, total), rmsR = outAll.getRMSLevel (1, 0, total);
+    const bool ok = finite && stateOk && rmsL > 1e-4f;
+    std::printf ("%-4s %s| rms L %.3f R %.3f peak %.3f | cpu %.2f%%%s%s\n", ok ? "ok" : "FAIL", settings.toRawUTF8(),
+                 rmsL, rmsR, peak, 100 * secs / 6, finite ? "" : " NaN/inf!", stateOk ? "" : " state-round-trip-failed");
+    if (argc > 2 && juce::String (argv[2]) != "-")
+    {
+        juce::WavAudioFormat wav;
+        auto os = juce::File (argv[2]).createOutputStream();
+        if (os != nullptr)
+            if (auto* w = wav.createWriterFor (os.get(), sr, 2, 24, {}, 0))
+            {
+                os.release();
+                std::unique_ptr<juce::AudioFormatWriter> writer (w);
+                writer->writeFromAudioSampleBuffer (outAll, 0, total);
+            }
+    }
+    p->releaseResources();
+    return ok ? 0 : 1;
+}
