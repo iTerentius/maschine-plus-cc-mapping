@@ -54,6 +54,25 @@ add_faust_fx(Shimmer "Shimmer" Shmr shimmer.dsp "Pitch Shift")
 add_faust_fx(PitchGate "PitchGate" Ptgt pitchgate.dsp "Pitch Shift")
 add_faust_fx(Chop "Chop" Chop chop.dsp Modulation)
 
+# Slicer: sample-folder slicer instrument (C++, not Faust; see Source/Slicer.cpp).
+juce_add_plugin(Slicer
+    PRODUCT_NAME "Slicer"
+    COMPANY_NAME "MPlus Tools"
+    BUNDLE_ID "local.mplustools.Slicer"
+    PLUGIN_MANUFACTURER_CODE Mplt
+    PLUGIN_CODE Slcr
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    FORMATS VST3
+    VST3_CATEGORIES Instrument Sampler)
+target_sources(Slicer PRIVATE Source/Slicer.cpp)
+target_compile_definitions(Slicer PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(Slicer PRIVATE juce::juce_audio_processors juce::juce_audio_formats
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+target_link_options(Slicer_VST3 PRIVATE -static-libstdc++ -static-libgcc)
+
 # Test host: loads a built VST3, checks parameters and state, renders and times it
 # (cmake -DMPLUSFX_HOST=ON; see tests/host.cpp).
 option(MPLUSFX_HOST "Build fx_host" OFF)

@@ -10,8 +10,14 @@ Each effect is a Faust `.dsp` file; `Source/FaustFx.cpp` wraps any of them as a 
 | Shimmer | `~fxg[\shimmer]` (ilfx_cores.scd) | 4-grain pitch shifter like SC's `PitchShift`, plus optional feedback and grain size |
 | PitchGate | `~fxg[\pitchGate]` (ilfx_cores.scd) | rhythmic record/replay gate with a pitch glide; Sync locks steps to Maschine's beat |
 | Chop | new | 16-step trance gate on Maschine's beat: per-step On/Off, length, attack/release, depth, swing, shift, stereo offset |
+| Slicer (instrument) | Zynthian `slicer-patch.scd` | plays the sample library (`User Content`): Pack and Folder knobs pick a folder; each note plays the next file (Seq) or a random one (Rand), sliced, `(note - 60) mod Slices` picks the slice. C++ (`Source/Slicer.cpp`), not Faust |
 
 Each `.dsp` header lists its knob pages and any differences from the SC version.
+
+Slicer loads a folder in the background when Pack or Folder changes (only once Maschine starts it
+for playback, never during the plug-in scan), up to 256 MB of audio per folder. Projects remember
+pack and folder by name. Its log is `Native Instruments/CC Bridge/slicer.log`. To test it off the
+device, point `MPLUS_SLICER_ROOT` at a folder of packs.
 
 ## Build
 

@@ -3,7 +3,7 @@
 // Usage: fx_host <bundle.vst3> [out.wav|-] [param=value ...]
 //   param is the parameter name without spaces, any case (delaytime=0.5, bit8=-1); value is in
 //   the parameter's own units. The test signal: a 110 Hz saw at -6 dB with a noise burst each
-//   half second, 6 s long (FX_SIGNAL=dc: a constant 0.5 instead). FX_SR and FX_BLOCK set the sample rate and block size. Exit 1 on NaN/inf, silence or a failed state round trip.
+//   half second, 6 s long; instruments get notes instead (FX_NOTES) (FX_SIGNAL=dc: a constant 0.5 instead). FX_SR and FX_BLOCK set the sample rate and block size. Exit 1 on NaN/inf, silence or a failed state round trip.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <chrono>
@@ -72,11 +72,24 @@ int main (int argc, char** argv)
         if (! ok) { std::printf ("FAIL: no parameter %s\n", name.toRawUTF8()); return 1; }
     }
 
-    p->setPlayConfigDetails (2, 2, sr, block);
+    const bool inst = d.isInstrument;
+    p->setPlayConfigDetails (inst ? 0 : 2, 2, sr, block);
     p->prepareToPlay (sr, block);
     const int total = (int) (sr * 6);
     juce::AudioBuffer<float> outAll (2, total), buf (2, block);
     juce::MidiBuffer midi; juce::Random rng (1);
+    // Instruments: let a background loader settle (a few silent blocks, a second apart), then
+    // play FX_NOTES (comma-separated, default 60) one every 0.25 s, round robin.
+    juce::Array<int> notes;
+    for (auto& n : juce::StringArray::fromTokens (std::getenv ("FX_NOTES") ? std::getenv ("FX_NOTES") : "60", ",", ""))
+        notes.add (n.getIntValue());
+    if (inst)
+        for (int k = 0; k < 8; ++k)
+        {
+            juce::AudioBuffer<float> warm (2, block);
+            p->processBlock (warm, midi);
+            juce::Thread::sleep (300);
+        }
     double secs = 0, phase = 0; float peak = 0; bool finite = true;
     const bool dc = std::getenv ("FX_SIGNAL") && juce::String (std::getenv ("FX_SIGNAL")) == "dc";
     for (int pos = 0; pos < total; pos += block)
@@ -88,9 +101,18 @@ int main (int argc, char** argv)
             float x = (float) (phase * 2 - 1) * 0.5f;
             if (t % (int) (sr / 2) < (int) (sr * 0.03)) x += (rng.nextFloat() * 2 - 1) * 0.4f;
             if (dc) x = 0.5f;   // FX_SIGNAL=dc: constant input, so the output is the gain itself
+            if (inst) x = 0.0f;
             buf.setSample (0, i, x); buf.setSample (1, i, x);
         }
         auto t0 = std::chrono::steady_clock::now();
+        midi.clear();
+        if (inst)
+        {
+            const int every = (int) (sr / 4);
+            for (int i = 0; i < block; ++i)
+                if ((pos + i) % every == 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, notes[((pos + i) / every) % notes.size()], (juce::uint8) 100), i);
+        }
         p->processBlock (buf, midi);
         secs += std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
         for (int ch = 0; ch < 2; ++ch)
@@ -109,6 +131,7 @@ int main (int argc, char** argv)
     if (argc > 2 && juce::String (argv[2]) != "-")
     {
         juce::WavAudioFormat wav;
+        juce::File (argv[2]).deleteFile();   // createOutputStream appends to an existing file
         auto os = juce::File (argv[2]).createOutputStream();
         if (os != nullptr)
             if (auto* w = wav.createWriterFor (os.get(), sr, 2, 24, {}, 0))
