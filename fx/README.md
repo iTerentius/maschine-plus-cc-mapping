@@ -14,6 +14,18 @@ Each effect is a Faust `.dsp` file; `Source/FaustFx.cpp` wraps any of them as a 
 
 Each `.dsp` header lists its knob pages and any differences from the SC version.
 
+Every plug-in has two LFO pages after its own controls (`Source/Lfo.h`): Target (any of its
+parameters by name; Slicer: all but Pack and Folder), Shape (Sine, Triangle, Saw Up/Down, Square,
+S&H, Smooth), Rate (Free at Free Hz, or synced: 4 bars .. 1/32, triplets, dotted), Depth (+/- knob
+travel around the knob's position), Phase, Polarity (+/- or +), Seed. Stepped targets step, so a
+square on Reverse or a Bit switch flips it in time. The random shapes repeat every 16 cycles, so a
+synced pattern is the same on every loop. Parameters update every 32 samples. Blank knobs pad the
+plug-in's own page so the LFOs start on a page of their own.
+
+Slicer's Play: One-shot (whole slice, note-offs ignored), Gate (until note-off or slice end), Loop
+(repeats the slice while held, 5 ms crossfade at the loop point). Rate, Reverse, Amp, Pan and Spread
+act on sounding notes too.
+
 Slicer loads a folder in the background when Pack or Folder changes (only once Maschine starts it
 for playback, never during the plug-in scan), up to 256 MB of audio per folder. Projects remember
 pack and folder by name. Its log is `Native Instruments/CC Bridge/slicer.log`. To test it off the
@@ -60,5 +72,6 @@ fx_host dist/Crumb.vst3 out.wav mode=1 delaytime=0.125     # param=value by name
 `fx_host` loads the bundle like a host does, lists parameters, checks state save/restore, renders a
 test signal, reports NaN/silence and CPU. It is linked statically enough to run on the Maschine+ too
 (`/lib/ld-linux-x86-64.so.2 /tmp/fx_host …`), which measures CPU on the device's Atom.
-On the device (44.1 kHz, one core): Greyhole 5.7%, Crumb 3%, Shimmer 2.1%, PitchGate 1.1%.
+On the device (44.1 kHz, one core, one LFO running): Greyhole 7%, Crumb 4%, Shimmer 2.3%,
+PitchGate 1.4%, Chop 1.4%, Slicer 0.3-1.8% depending on voices.
 `FX_SIGNAL=dc` feeds a constant 0.5 instead of the test signal, so the output shows a gate's shape.

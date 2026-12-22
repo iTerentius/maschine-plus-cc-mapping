@@ -2,8 +2,9 @@
 // FAUST_HEADER and the class as FAUST_CLASS (see add_faust_fx in CMakeLists.txt).
 // Every Faust slider becomes a plug-in parameter in declaration order, so Maschine's knob pages
 // follow the order of the .dsp file. No editor: the Maschine+ has no screen for one.
+// After them come two LFO pages (Source/Lfo.h) that can modulate any of those parameters.
 // Sliders tagged [host:bpm], [host:beat] or [host:playing] are not parameters: the wrapper fills
-// them every block from the host's transport (tempo, beat position at the block's first sample,
+// them every 32 samples from the host's transport (tempo, beat position at the block's first sample,
 // 1 while playing). With the transport stopped the beat keeps counting at the last tempo, so
 // tempo-synced effects keep running.
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -25,6 +26,9 @@
 #pragma GCC diagnostic ignored "-Woverloaded-virtual"
 #include FAUST_HEADER
 #pragma GCC diagnostic pop
+
+#include "Lfo.h"
+using mplus::SteppedParameter;
 
 namespace
 {
@@ -101,14 +105,6 @@ std::vector<std::pair<float, juce::String>> menuFor (const std::string& style)
     return items;
 }
 
-// An integer parameter the host sees as stepped (VST3 stepCount): JUCE only reports steps for
-// parameters that say they're discrete, and AudioParameterInt doesn't.
-struct SteppedParameter : juce::AudioParameterInt
-{
-    using juce::AudioParameterInt::AudioParameterInt;
-    bool isDiscrete() const override { return true; }
-};
-
 bool isWhole (float v) { return std::abs (v - std::round (v)) < 1.0e-6f; }
 
 juce::String formatValue (float v, const juce::String& unit)
@@ -133,7 +129,7 @@ public:
     {
         // Initialised now, not first in prepareToPlay: a host that asks for audio before
         // preparing would otherwise run the dsp with uninitialised delay lengths and state.
-        fx->init ((int) rate);
+        fx->init ((int) transport.rate);
         fx->buildUserInterface (&ui);
         for (auto& c : ui.controls)
         {
@@ -176,12 +172,14 @@ public:
             params.push_back (p);
             paramZones.push_back (c.zone);
         }
+        lfos.create (*this, params);
     }
 
     void prepareToPlay (double sampleRate, int maxBlock) override
     {
         fx->init ((int) sampleRate);
-        rate = sampleRate;
+        transport.rate = sampleRate;
+        lfos.prepare (sampleRate);
         pushParams(); // init resets the zones to their defaults
         scratch.setSize (2, juce::jmax (maxBlock, 1));
     }
@@ -202,14 +200,25 @@ public:
             return; // only stereo is offered; never read past a smaller buffer
         if (scratch.getNumSamples() < n)
             scratch.setSize (2, n, false, false, true); // only if the host breaks its block size
-        pushParams();
-        pushTransport (n);
+        transport.beginBlock (getPlayHead());
         // Faust doesn't promise in-place processing: read from a copy of the input.
         for (int ch = 0; ch < 2; ++ch)
             scratch.copyFrom (ch, 0, buffer, ch, 0, n);
-        float* in[2] = { scratch.getWritePointer (0), scratch.getWritePointer (1) };
-        float* out[2] = { buffer.getWritePointer (0), buffer.getWritePointer (1) };
-        fx->compute (n, in, out);
+        // In chunks of 32 samples, so LFO modulation and the beat move smoothly within a block.
+        for (int off = 0; off < n; off += chunk)
+        {
+            const int len = juce::jmin (chunk, n - off);
+            lfos.update (transport, len);
+            for (size_t i = 0; i < params.size(); ++i)
+                *paramZones[i] = lfos.value (i);
+            if (hostBpm) *hostBpm = (FAUSTFLOAT) transport.bpm;
+            if (hostBeat) *hostBeat = (FAUSTFLOAT) transport.beat;
+            if (hostPlaying) *hostPlaying = transport.playing ? 1 : 0;
+            float* in[2] = { scratch.getWritePointer (0) + off, scratch.getWritePointer (1) + off };
+            float* out[2] = { buffer.getWritePointer (0) + off, buffer.getWritePointer (1) + off };
+            fx->compute (len, in, out);
+            transport.advance (len);
+        }
     }
     using juce::AudioProcessor::processBlock;
 
@@ -232,17 +241,19 @@ public:
     void getStateInformation (juce::MemoryBlock& dest) override
     {
         juce::XmlElement xml ("FaustFx");
-        for (auto* p : params)
-            xml.setAttribute (p->paramID, (double) plain (p));
+        for (auto* q : getParameters())
+            if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (q))
+                xml.setAttribute (p->paramID, (double) plain (p));
         copyXmlToBinary (xml, dest);
     }
 
     void setStateInformation (const void* data, int size) override
     {
         if (auto xml = getXmlFromBinary (data, size))
-            for (auto* p : params)
-                if (xml->hasAttribute (p->paramID))
-                    p->setValueNotifyingHost (p->convertTo0to1 ((float) xml->getDoubleAttribute (p->paramID)));
+            for (auto* q : getParameters())
+                if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (q))
+                    if (xml->hasAttribute (p->paramID))
+                        p->setValueNotifyingHost (p->convertTo0to1 ((float) xml->getDoubleAttribute (p->paramID)));
     }
 
 private:
@@ -254,24 +265,6 @@ private:
             *paramZones[i] = plain (params[i]);
     }
 
-    void pushTransport (int n)
-    {
-        double bpm = 120.0;
-        bool playing = false;
-        if (auto* ph = getPlayHead())
-            if (auto pos = ph->getPosition())
-            {
-                if (auto b = pos->getBpm())
-                    bpm = juce::jlimit (20.0, 999.0, *b);
-                playing = pos->getIsPlaying();
-                if (auto ppq = pos->getPpqPosition(); ppq && playing)
-                    beat = *ppq;
-            }
-        if (hostBpm) *hostBpm = (FAUSTFLOAT) bpm;
-        if (hostBeat) *hostBeat = (FAUSTFLOAT) beat;
-        if (hostPlaying) *hostPlaying = playing ? 1 : 0;
-        beat += n * bpm / 60.0 / rate; // where the next block starts if the host says nothing
-    }
 
     std::unique_ptr<FAUST_CLASS> fx; // heap: the delay lines make it large
     Collector ui;
@@ -280,7 +273,9 @@ private:
     FAUSTFLOAT* hostBpm = nullptr;
     FAUSTFLOAT* hostBeat = nullptr;
     FAUSTFLOAT* hostPlaying = nullptr;
-    double beat = 0.0, rate = 48000.0;
+    static constexpr int chunk = 32;
+    mplus::Transport transport;
+    mplus::Lfos lfos;
     juce::AudioBuffer<float> scratch;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FaustFxProcessor)

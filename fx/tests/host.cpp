@@ -109,9 +109,16 @@ int main (int argc, char** argv)
         if (inst)
         {
             const int every = (int) (sr / 4);
+            // FX_NOTELEN: seconds until each note-off (default: no note-offs)
+            const int off = std::getenv ("FX_NOTELEN") ? (int) (std::atof (std::getenv ("FX_NOTELEN")) * sr) : -1;
             for (int i = 0; i < block; ++i)
+            {
+                const int note = notes[((pos + i) / every) % notes.size()];
+                if (off > 0 && (pos + i) % every == off)
+                    midi.addEvent (juce::MidiMessage::noteOff (1, note), i);
                 if ((pos + i) % every == 0)
-                    midi.addEvent (juce::MidiMessage::noteOn (1, notes[((pos + i) / every) % notes.size()], (juce::uint8) 100), i);
+                    midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), i);
+            }
         }
         p->processBlock (buf, midi);
         secs += std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();

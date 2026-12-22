@@ -6,8 +6,11 @@
 // one of the folders inside it that hold samples, shown by its path in the pack. Each note plays one
 // file of that folder: the next one (Seq) or a random one, never the same twice in a row (Rand). The file is cut
 // into Slices equal parts and the note picks the part: (note - 60) mod Slices, so C3 plays the
-// first. Voices are one-shot, like the SC patch: 1 ms attack, the slice, 50 ms release; note-offs
-// are ignored. Spread pans alternate slices left and right of Pan.
+// first. Play: One-shot (as in the SC patch: the whole slice, note-offs ignored), Gate (stops at
+// note-off or the slice end) or Loop (repeats the slice while the note is held, crossfading 5 ms at
+// the loop point). Envelope: 1 ms attack, 50 ms release. Spread pans alternate slices left and right
+// of Pan. Rate, Reverse, Amp, Pan and Spread also act on notes already sounding. Two LFO pages
+// (Source/Lfo.h) can modulate Mode, Play, Slices, Rate, Reverse, Amp, Pan and Spread.
 //
 // Loading happens on a background thread; the audio thread only ever swaps a pointer. Files the
 // folder can't hold (over 256 MB of audio in total) are skipped and listed in
@@ -19,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <vector>
+#include "Lfo.h"
 
 namespace
 {
@@ -77,12 +81,7 @@ struct Bank
     std::vector<std::unique_ptr<Sample>> samples;
 };
 
-// An integer parameter the host sees as stepped (VST3 stepCount).
-struct SteppedParameter : juce::AudioParameterInt
-{
-    using juce::AudioParameterInt::AudioParameterInt;
-    bool isDiscrete() const override { return true; }
-};
+using mplus::SteppedParameter;
 } // namespace
 
 class SlicerProcessor : public juce::AudioProcessor, private juce::Thread
@@ -103,6 +102,9 @@ public:
         addParameter (mode = new SteppedParameter ({ "mode", 1 }, "Mode", 0, 1, 0,
                                                    juce::AudioParameterIntAttributes().withStringFromValueFunction (
                                                        [] (int v, int) { return juce::String (v == 0 ? "Seq" : "Rand"); })));
+        addParameter (play = new SteppedParameter ({ "play", 1 }, "Play", 0, 2, 0,
+                                                   juce::AudioParameterIntAttributes().withStringFromValueFunction (
+                                                       [] (int v, int) { return juce::String (v == 0 ? "One-shot" : v == 1 ? "Gate" : "Loop"); })));
         addParameter (slices = new SteppedParameter ({ "slices", 1 }, "Slices", 1, 32, 8));
         juce::NormalisableRange<float> rateRange (0.25f, 4.0f);
         rateRange.setSkewForCentre (1.0f);
@@ -115,6 +117,8 @@ public:
         addParameter (amp = new juce::AudioParameterFloat ({ "amp", 1 }, "Amp", 0.0f, 1.0f, 0.5f));
         addParameter (pan = new juce::AudioParameterFloat ({ "pan", 1 }, "Pan", -1.0f, 1.0f, 0.0f));
         addParameter (spread = new juce::AudioParameterFloat ({ "spread", 1 }, "Spread", 0.0f, 1.0f, 0.0f));
+        // LFO targets: everything but Pack and Folder (those load files). Order = the t* enum.
+        lfos.create (*this, { mode, play, slices, rate, reverse, amp, pan, spread });
 
         startThread();
     }
@@ -129,6 +133,8 @@ public:
     void prepareToPlay (double sampleRate, int) override
     {
         hostRate = sampleRate;
+        transport.rate = sampleRate;
+        lfos.prepare (sampleRate);
         for (auto& v : voices)
             v.active = false;
         running.store (true);
@@ -158,16 +164,32 @@ public:
             acked.store (b, std::memory_order_release);
         }
 
-        int pos = 0;
-        for (const auto meta : midi)
+        // In chunks of 32 samples so LFO modulation moves within a block; MIDI at its sample.
+        transport.beginBlock (getPlayHead());
+        const int n = buffer.getNumSamples();
+        auto it = midi.cbegin();
+        for (int off = 0; off < n; off += chunk)
         {
-            const auto msg = meta.getMessage();
-            render (buffer, pos, meta.samplePosition);
-            pos = juce::jmax (pos, meta.samplePosition);
-            if (msg.isNoteOn())
-                noteOn (msg.getNoteNumber(), msg.getFloatVelocity());
+            const int end = juce::jmin (off + chunk, n);
+            lfos.update (transport, end - off);
+            int pos = off;
+            for (; it != midi.cend() && (*it).samplePosition < end; ++it)
+            {
+                const auto meta = *it;
+                const int at = juce::jlimit (off, end, meta.samplePosition);
+                render (buffer, pos, at);
+                pos = at;
+                const auto msg = meta.getMessage();
+                if (msg.isNoteOn())
+                    noteOn (msg.getNoteNumber(), msg.getFloatVelocity());
+                else if (msg.isNoteOff())
+                    noteOff (msg.getNoteNumber());
+                else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                    allOff();
+            }
+            render (buffer, pos, end);
+            transport.advance (end - off);
         }
-        render (buffer, pos, buffer.getNumSamples());
     }
     using juce::AudioProcessor::processBlock;
 
@@ -237,13 +259,19 @@ public:
 private:
     struct Voice
     {
-        bool active = false;
+        bool active = false, held = false, releasing = false;
         const Sample* sample = nullptr;
-        double pos = 0, inc = 0;
-        int t = 0, attack = 1, sustain = 0, release = 1;
-        float gainL = 0, gainR = 0;
+        int note = 0, slice = 0, play = 0;
+        float velocity = 1.0f;
+        double pos = 0, sliceA = 0, sliceB = 0;   // slice bounds in file frames
+        int t = 0, releaseT = 0;
+        float releaseFrom = 1.0f;
         uint32_t age = 0;
     };
+
+    enum Play { oneShot = 0, gate = 1, loop = 2 };
+    enum Target { tMode, tPlay, tSlices, tRate, tReverse, tAmp, tPan, tSpread };
+    float eff (Target t) const { return lfos.value ((size_t) t); }   // knob + LFOs
 
     // ---------------------------------------------------------------- voices
     void noteOn (int note, float velocity)
@@ -252,7 +280,7 @@ private:
             return;
         const int count = (int) live->samples.size();
         int idx;
-        if (mode->get() == 0)
+        if ((int) eff (tMode) == 0)
             idx = seqIndex++ % count;
         else
         {
@@ -264,12 +292,9 @@ private:
         }
         const Sample* s = live->samples[(size_t) idx].get();
 
-        const int n = juce::jmax (1, slices->get());
+        const int n = juce::jmax (1, (int) eff (tSlices));
         const int slice = ((note - 60) % n + n) % n;
-        const double frames = s->data.getNumSamples();
-        const double sliceFrames = frames / n;
-        const bool rev = reverse->get() != 0;
-        const double r = std::abs ((double) rate->get());
+        const double sliceFrames = (double) s->data.getNumSamples() / n;
 
         // a free voice, else the oldest
         Voice* v = &voices[0];
@@ -278,75 +303,142 @@ private:
             if (! c.active) { v = &c; break; }
             if (c.age < v->age) v = &c;
         }
-        v->active = true;
+        *v = Voice {};
+        v->active = v->held = true;
         v->sample = s;
+        v->note = note;
+        v->slice = slice;
+        v->play = (int) eff (tPlay);
+        v->velocity = velocity;
         v->age = ++ageCounter;
-        v->inc = r * s->rate / hostRate * (rev ? -1.0 : 1.0);
-        v->pos = rev ? (slice + 1) * sliceFrames - 1.0 : slice * sliceFrames;
-        v->t = 0;
-        v->attack = juce::jmax (1, (int) (0.001 * hostRate));
-        v->sustain = (int) (sliceFrames / s->rate / juce::jmax (0.0001, r) * hostRate);
-        v->release = juce::jmax (1, (int) (0.05 * hostRate));
-
-        // SC: Select(sliceIndex % 2, [-1, 1]) -> even slices go left of Pan, odd ones right
-        const float p = juce::jlimit (-1.0f, 1.0f, pan->get() + spread->get() * (slice % 2 == 0 ? -1.0f : 1.0f));
-        const float angle = (p + 1.0f) * juce::MathConstants<float>::pi * 0.25f;   // equal power, like Pan2
-        const float level = amp->get() * velocity;
-        v->gainL = std::cos (angle) * level;
-        v->gainR = std::sin (angle) * level;
+        v->sliceA = slice * sliceFrames;
+        v->sliceB = (slice + 1) * sliceFrames;
+        v->pos = eff (tReverse) > 0.5f ? v->sliceB - 1.0 : v->sliceA;
     }
 
+    void noteOff (int note)
+    {
+        for (auto& v : voices)
+            if (v.active && v.held && v.note == note)
+            {
+                v.held = false;
+                if (v.play != oneShot)
+                    startRelease (v);
+            }
+    }
+
+    void allOff()
+    {
+        for (auto& v : voices)
+            if (v.active)
+            {
+                v.held = false;
+                startRelease (v);
+            }
+    }
+
+    void startRelease (Voice& v)
+    {
+        if (v.releasing)
+            return;
+        v.releasing = true;
+        v.releaseFrom = envelope (v);
+        v.releaseT = 0;
+    }
+
+    float envelope (const Voice& v) const
+    {
+        const int attack = juce::jmax (1, (int) (0.001 * hostRate));
+        if (v.releasing)
+            return v.releaseFrom * (1.0f - (float) v.releaseT / (float) juce::jmax (1, (int) (0.05 * hostRate)));
+        return v.t < attack ? (float) v.t / (float) attack : 1.0f;
+    }
+
+    static void read (const Sample& s, double pos, float& a, float& b)
+    {
+        const auto& d = s.data;
+        const int i0 = (int) std::floor (pos);
+        if (i0 < 0 || i0 + 1 >= d.getNumSamples())
+        {
+            a = b = 0.0f;   // silence outside the file, like PlayBuf without loop
+            return;
+        }
+        const float f = (float) (pos - i0);
+        const float* c0 = d.getReadPointer (0);
+        const float* c1 = d.getReadPointer (juce::jmin (1, d.getNumChannels() - 1));
+        a = c0[i0] + (c0[i0 + 1] - c0[i0]) * f;
+        b = c1[i0] + (c1[i0 + 1] - c1[i0]) * f;
+    }
+
+    // Rate, Reverse, Amp, Pan and Spread are read every call, so they act on sounding notes too.
     void render (juce::AudioBuffer<float>& out, int from, int to)
     {
         if (to <= from)
             return;
         auto* L = out.getWritePointer (0);
         auto* R = out.getWritePointer (1);
+        const double r = std::abs ((double) eff (tRate));
+        const bool rev = eff (tReverse) > 0.5f;
+        const float level = eff (tAmp);
+        const int releaseLen = juce::jmax (1, (int) (0.05 * hostRate));
         for (auto& v : voices)
         {
             if (! v.active)
                 continue;
-            const auto& d = v.sample->data;
-            const int len = d.getNumSamples();
-            const float* c0 = d.getReadPointer (0);
-            const float* c1 = d.getReadPointer (juce::jmin (1, d.getNumChannels() - 1));
-            const bool stereo = d.getNumChannels() > 1;
+            const Sample& s = *v.sample;
+            const double inc = r * s.rate / hostRate * (rev ? -1.0 : 1.0);
+            const double len = v.sliceB - v.sliceA;
+            const double xf = juce::jmin (0.005 * s.rate, len * 0.25);   // loop crossfade, 5 ms
+            const bool stereo = s.data.getNumChannels() > 1;
+            // SC: Select(sliceIndex % 2, [-1, 1]) -> even slices go left of Pan, odd ones right
+            const float p = juce::jlimit (-1.0f, 1.0f, eff (tPan) + eff (tSpread) * (v.slice % 2 == 0 ? -1.0f : 1.0f));
+            const float angle = (p + 1.0f) * juce::MathConstants<float>::pi * 0.25f;   // equal power, like Pan2
+            const float gL = std::cos (angle) * level * v.velocity, gR = std::sin (angle) * level * v.velocity;
+
             for (int i = from; i < to; ++i)
             {
-                float env;
-                if (v.t < v.attack)
-                    env = (float) v.t / (float) v.attack;
-                else if (v.t < v.attack + v.sustain)
-                    env = 1.0f;
-                else if (v.t < v.attack + v.sustain + v.release)
-                    env = 1.0f - (float) (v.t - v.attack - v.sustain) / (float) v.release;
-                else
+                // the slice ends when playback leaves it in the direction it is going
+                const bool pastEnd = inc >= 0 ? v.pos >= v.sliceB : v.pos < v.sliceA;
+                if (v.play == loop && pastEnd)
+                    v.pos += inc >= 0 ? -len : len;
+                else if (pastEnd && ! v.releasing)
+                    startRelease (v);   // One-shot and Gate stop at the slice end
+
+                if (v.releasing && v.releaseT >= releaseLen)
                 {
                     v.active = false;
                     break;
                 }
+                const float env = envelope (v);
                 ++v.t;
+                if (v.releasing)
+                    ++v.releaseT;
 
-                // linear interpolation; silence outside the file, like PlayBuf without loop
-                float a = 0.0f, b = 0.0f;
-                const int i0 = (int) std::floor (v.pos);
-                if (i0 >= 0 && i0 + 1 < len)
+                float a, b;
+                read (s, v.pos, a, b);
+                if (v.play == loop)
                 {
-                    const float f = (float) (v.pos - i0);
-                    a = c0[i0] + (c0[i0 + 1] - c0[i0]) * f;
-                    b = c1[i0] + (c1[i0 + 1] - c1[i0]) * f;
+                    // crossfade into the other end of the slice just before the loop point
+                    float w = 0.0f, a2 = 0.0f, b2 = 0.0f;
+                    if (inc >= 0 && v.pos >= v.sliceB - xf)
+                    {
+                        w = (float) ((v.pos - (v.sliceB - xf)) / xf);
+                        read (s, v.pos - len, a2, b2);
+                    }
+                    else if (inc < 0 && v.pos < v.sliceA + xf)
+                    {
+                        w = (float) (((v.sliceA + xf) - v.pos) / xf);
+                        read (s, v.pos + len, a2, b2);
+                    }
+                    if (w > 0.0f)
+                    {
+                        a = a * (1.0f - w) + a2 * w;
+                        b = b * (1.0f - w) + b2 * w;
+                    }
                 }
-                v.pos += v.inc;
-                if (stereo)
-                {
-                    L[i] += a * v.gainL * env;   // Balance2: equal power, -3 dB at the centre
-                    R[i] += b * v.gainR * env;
-                }
-                else
-                {
-                    L[i] += a * v.gainL * env;
-                    R[i] += a * v.gainR * env;
-                }
+                v.pos += inc;
+                L[i] += a * gL * env;   // stereo files: Balance2-style, -3 dB at the centre
+                R[i] += (stereo ? b : a) * gR * env;
             }
         }
     }
@@ -564,9 +656,12 @@ private:
     std::atomic<bool> running { false };
     const Bank* live = nullptr;                    // audio thread's view
 
-    SteppedParameter *pack, *folder, *mode, *slices, *reverse;
+    SteppedParameter *pack, *folder, *mode, *play, *slices, *reverse;
     juce::AudioParameterFloat *rate, *pan, *spread, *amp;
 
+    static constexpr int chunk = 32;
+    mplus::Transport transport;
+    mplus::Lfos lfos;
     std::array<Voice, maxVoices> voices;
     uint32_t ageCounter = 0;
     int seqIndex = 0, lastRandom = -1;

@@ -49,6 +49,12 @@ Chop (step gate), the user's take:
 - Per-step probability: maybe later. The user usually avoids randomness until they want it, so
   it should default to off (100%).
 
+Modulation:
+- LFOs in CC Bridge that drive macros directly (no CC needed), so one LFO can move parameters of
+  any plug-in, NI ones included. Limits: every MCP change is an undo step and the bridge rate-limits
+  per slot, so slow or rhythmic shapes (synced square, S&H, 1/8 steps) rather than fast wobbles.
+  Today the same works from Strudel: a CC pattern on a macro's CC.
+
 Other effects, not started:
 - Spectral freeze/smear (`~fxg[\spectral]`): needs an FFT, so a C++ effect rather than Faust; the
   wrapper's parameter handling would carry over.
