@@ -101,6 +101,16 @@ std::vector<std::pair<float, juce::String>> menuFor (const std::string& style)
     return items;
 }
 
+// An integer parameter the host sees as stepped (VST3 stepCount): JUCE only reports steps for
+// parameters that say they're discrete, and AudioParameterInt doesn't.
+struct SteppedParameter : juce::AudioParameterInt
+{
+    using juce::AudioParameterInt::AudioParameterInt;
+    bool isDiscrete() const override { return true; }
+};
+
+bool isWhole (float v) { return std::abs (v - std::round (v)) < 1.0e-6f; }
+
 juce::String formatValue (float v, const juce::String& unit)
 {
     if (unit == "Hz" && std::abs (v) >= 1000.0f)
@@ -137,18 +147,31 @@ public:
             const bool log = m.count ("scale") && m["scale"] == "log";
             const auto unit = m.count ("unit") ? juce::String (m["unit"]) : juce::String();
             const auto menu = menuFor (m.count ("style") ? m["style"] : std::string());
-            auto* p = new juce::AudioParameterFloat (juce::ParameterID { paramId (c.label), 1 }, c.label,
-                                                     rangeFor (c, log), c.init,
-                                                     juce::AudioParameterFloatAttributes()
-                                                         .withLabel (unit)
-                                                         .withStringFromValueFunction ([unit, toggle = c.toggle, menu] (float v, int) {
-                                                             if (toggle)
-                                                                 return juce::String (v >= 0.5f ? "On" : "Off");
-                                                             for (auto& [value, name] : menu)
-                                                                 if (std::abs (v - value) < 0.5f)
-                                                                     return name;
-                                                             return formatValue (v, unit);
-                                                         }));
+            const juce::ParameterID id { paramId (c.label), 1 };
+            auto text = [unit, toggle = c.toggle, menu, whole = c.step >= 1.0f] (float v) {
+                if (toggle)
+                    return juce::String (v >= 0.5f ? "On" : "Off");
+                for (auto& [value, name] : menu)
+                    if (std::abs (v - value) < 0.5f)
+                        return name;
+                if (whole) // counts (Steps, Shift): no decimals
+                    return juce::String (juce::roundToInt (v)) + (unit.isEmpty() ? "" : " " + unit);
+                return formatValue (v, unit);
+            };
+            // Switches, menus and counts are stepped parameters, so hosts (and Maschine's knobs)
+            // click through their positions; everything else is a continuous float.
+            const bool stepped = c.toggle || (c.step >= 1.0f && ! log && isWhole (c.min) && isWhole (c.max));
+            juce::RangedAudioParameter* p;
+            if (stepped)
+                p = new SteppedParameter (id, c.label, (int) c.min, (int) c.max, juce::roundToInt (c.init),
+                                                 juce::AudioParameterIntAttributes()
+                                                     .withLabel (unit)
+                                                     .withStringFromValueFunction ([text] (int v, int) { return text ((float) v); }));
+            else
+                p = new juce::AudioParameterFloat (id, c.label, rangeFor (c, log), c.init,
+                                                   juce::AudioParameterFloatAttributes()
+                                                       .withLabel (unit)
+                                                       .withStringFromValueFunction ([text] (float v, int) { return text (v); }));
             addParameter (p);
             params.push_back (p);
             paramZones.push_back (c.zone);
@@ -210,7 +233,7 @@ public:
     {
         juce::XmlElement xml ("FaustFx");
         for (auto* p : params)
-            xml.setAttribute (p->paramID, (double) p->get());
+            xml.setAttribute (p->paramID, (double) plain (p));
         copyXmlToBinary (xml, dest);
     }
 
@@ -219,14 +242,16 @@ public:
         if (auto xml = getXmlFromBinary (data, size))
             for (auto* p : params)
                 if (xml->hasAttribute (p->paramID))
-                    *p = (float) xml->getDoubleAttribute (p->paramID);
+                    p->setValueNotifyingHost (p->convertTo0to1 ((float) xml->getDoubleAttribute (p->paramID)));
     }
 
 private:
+    static float plain (juce::RangedAudioParameter* p) { return p->convertFrom0to1 (p->getValue()); }
+
     void pushParams()
     {
         for (size_t i = 0; i < params.size(); ++i)
-            *paramZones[i] = params[i]->get();
+            *paramZones[i] = plain (params[i]);
     }
 
     void pushTransport (int n)
@@ -250,7 +275,7 @@ private:
 
     std::unique_ptr<FAUST_CLASS> fx; // heap: the delay lines make it large
     Collector ui;
-    std::vector<juce::AudioParameterFloat*> params;
+    std::vector<juce::RangedAudioParameter*> params;
     std::vector<FAUSTFLOAT*> paramZones;
     FAUSTFLOAT* hostBpm = nullptr;
     FAUSTFLOAT* hostBeat = nullptr;

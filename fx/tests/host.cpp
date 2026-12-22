@@ -3,7 +3,7 @@
 // Usage: fx_host <bundle.vst3> [out.wav|-] [param=value ...]
 //   param is the parameter name without spaces, any case (delaytime=0.5, bit8=-1); value is in
 //   the parameter's own units. The test signal: a 110 Hz saw at -6 dB with a noise burst each
-//   half second, 6 s long. FX_SR and FX_BLOCK set the sample rate and block size. Exit 1 on NaN/inf, silence or a failed state round trip.
+//   half second, 6 s long (FX_SIGNAL=dc: a constant 0.5 instead). FX_SR and FX_BLOCK set the sample rate and block size. Exit 1 on NaN/inf, silence or a failed state round trip.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <chrono>
@@ -36,12 +36,23 @@ int main (int argc, char** argv)
                          ps[i]->getNumSteps() < 100 ? juce::String::formatted ("  (%d steps)", ps[i]->getNumSteps()).toRawUTF8() : "");
     }
 
-    // state round trip on the first two parameters
-    ps[0]->setValueNotifyingHost (0.25f); ps[1]->setValueNotifyingHost (0.75f);
-    juce::MemoryBlock st; p->getStateInformation (st);
-    ps[0]->setValueNotifyingHost (0.9f); ps[1]->setValueNotifyingHost (0.1f);
-    p->setStateInformation (st.getData(), (int) st.getSize());
-    const bool stateOk = std::abs (ps[0]->getValue() - 0.25f) < 0.02f && std::abs (ps[1]->getValue() - 0.75f) < 0.02f;
+    // state round trip on the first two continuous parameters (stepped ones snap differently
+    // in the host's cache than in the plug-in)
+    std::vector<juce::AudioProcessorParameter*> cont;
+    for (auto* q : ps)
+        if (q->getNumSteps() >= 100 && cont.size() < 2)
+            cont.push_back (q);
+    bool stateOk = true;
+    if (cont.size() == 2)
+    {
+        cont[0]->setValueNotifyingHost (0.25f); cont[1]->setValueNotifyingHost (0.75f);
+        juce::MemoryBlock st; p->getStateInformation (st);
+        cont[0]->setValueNotifyingHost (0.9f); cont[1]->setValueNotifyingHost (0.1f);
+        p->setStateInformation (st.getData(), (int) st.getSize());
+        stateOk = std::abs (cont[0]->getValue() - 0.25f) < 0.02f && std::abs (cont[1]->getValue() - 0.75f) < 0.02f;
+        if (! stateOk)
+            std::printf ("state: %s %.3f (want 0.25), %s %.3f (want 0.75)\n", cont[0]->getName (20).toRawUTF8(), cont[0]->getValue(), cont[1]->getName (20).toRawUTF8(), cont[1]->getValue());
+    }
     for (auto* q : ps) q->setValueNotifyingHost (q->getDefaultValue());
 
     juce::String settings;
@@ -67,6 +78,7 @@ int main (int argc, char** argv)
     juce::AudioBuffer<float> outAll (2, total), buf (2, block);
     juce::MidiBuffer midi; juce::Random rng (1);
     double secs = 0, phase = 0; float peak = 0; bool finite = true;
+    const bool dc = std::getenv ("FX_SIGNAL") && juce::String (std::getenv ("FX_SIGNAL")) == "dc";
     for (int pos = 0; pos < total; pos += block)
     {
         for (int i = 0; i < block; ++i)
@@ -75,6 +87,7 @@ int main (int argc, char** argv)
             phase += 110.0 / sr; phase -= std::floor (phase);
             float x = (float) (phase * 2 - 1) * 0.5f;
             if (t % (int) (sr / 2) < (int) (sr * 0.03)) x += (rng.nextFloat() * 2 - 1) * 0.4f;
+            if (dc) x = 0.5f;   // FX_SIGNAL=dc: constant input, so the output is the gain itself
             buf.setSample (0, i, x); buf.setSample (1, i, x);
         }
         auto t0 = std::chrono::steady_clock::now();

@@ -39,3 +39,19 @@
 - **App: project setup script** (new project, kits, CC Control, tempo, scale, routing).
 - **App: device screen** (`get_hardware_screenshot`) and CPU warning (`get_performance`).
 - **Strudel in the browser → MCP directly** (CORS is open): for quick experiments, slow changes only.
+
+## MPlus FX ideas (2026-12-22)
+
+Chop (step gate), the user's take:
+- **Filter mode**: Off steps close a filter instead of the volume. Most interesting of the three.
+- Per-step level (accents): not wanted for now. Binary steps are easier, and Attack/Release/Depth
+  already smooth them.
+- Per-step probability: maybe later. The user usually avoids randomness until they want it, so
+  it should default to off (100%).
+
+Other effects, not started:
+- Spectral freeze/smear (`~fxg[\spectral]`): needs an FFT, so a C++ effect rather than Faust; the
+  wrapper's parameter handling would carry over.
+- Stutter (`~fxg[\stutter]`): shares PitchGate's buffer code.
+- Untested on the device: whether older projects keep their settings now that stepped controls
+  are stepped parameters (2026-12-22); Crumb's one crash when loaded from the hardware browser.

@@ -52,6 +52,7 @@ add_faust_fx(Greyhole "Greyhole" Grhl greyhole.dsp Reverb)
 add_faust_fx(Crumb "Crumb" Crmb crumb.dsp Distortion)
 add_faust_fx(Shimmer "Shimmer" Shmr shimmer.dsp "Pitch Shift")
 add_faust_fx(PitchGate "PitchGate" Ptgt pitchgate.dsp "Pitch Shift")
+add_faust_fx(Chop "Chop" Chop chop.dsp Modulation)
 
 # Test host: loads a built VST3, checks parameters and state, renders and times it
 # (cmake -DMPLUSFX_HOST=ON; see tests/host.cpp).
