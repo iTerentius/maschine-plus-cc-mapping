@@ -6,7 +6,10 @@
 
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
 #include <atomic>
+#include <map>
+#include <tuple>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,6 +18,7 @@ struct BridgeMapping
 {
     int channel = 0;         // 1-16, 0 = any
     int cc = 0;
+    int zoneLo = 0, zoneHi = 127; // the CC values the parameter moves over (a macro zone)
     int group = 1;           // 1-based, as in the mapper's text format
     int sound = 0;           // 1-based, 0 = the group's own chain, -1 = '*' (not supported here)
     int slot = 1;
@@ -24,10 +28,17 @@ struct BridgeMapping
     double min = 0.0, max = 1.0;
     std::string text;        // the line as written, for the log
 
+    // The parameter value (0-1) for a CC value: min at the bottom of the zone, max at its top.
+    double valueFor (int cc) const
+    {
+        const double t = std::clamp ((cc - zoneLo) / (double) (zoneHi - zoneLo), 0.0, 1.0);
+        return min + t * (max - min);
+    }
+
     // runtime state (background thread only)
     int pending = -1;        // newest CC value not yet sent
-    int sent = -1;           // last value sent
-    double lastSendMs = 0.0;
+    int sent = -1;           // last CC value handled
+    double sentValue = -1.0; // last parameter value set
     bool verified = false;
     bool disabled = false;
 };
@@ -76,10 +87,11 @@ private:
 
     std::string host = "127.0.0.1";
     int port = 3019;
-    int ratePerSecond = 20;      // per mapping
+    int ratePerSecond = 20;      // per slot: a macro's targets in one slot move in one call
     bool logEveryMessage = true;
     bool logCcOnly = false;
     std::vector<BridgeMapping> mappings;
+    std::map<std::tuple<int, int, int>, double> lastSendMs; // per slot (group, sound, slot)
 
     std::string session;
     double backoffUntilMs = 0.0;

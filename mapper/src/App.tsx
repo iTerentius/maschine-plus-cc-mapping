@@ -64,6 +64,7 @@ export default function App() {
       id: newId(),
       channel: form.channel ? Number(form.channel) : null,
       cc: Number(form.cc),
+      zone: null,
       group: picked.group,
       sound: picked.sound == null ? null : form.allSounds ? '*' : picked.sound,
       slot: picked.slot,

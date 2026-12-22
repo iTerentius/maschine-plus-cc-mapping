@@ -1,7 +1,7 @@
 {
   "name": "cc-bridge",
   "productName": "CC Bridge",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Live MIDI CC control of Maschine+ parameters: set up the CC Bridge and map CCs per project.",
   "private": true,
   "type": "module",
@@ -53,6 +53,7 @@
     }
   },
   "dependencies": {
+    "@julusian/midi": "^3.9.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

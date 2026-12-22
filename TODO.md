@@ -9,3 +9,33 @@
 - **Bridge: soft takeover**, so a knob doesn't jump a parameter another source is moving.
 - **Bridge: per-channel mappings** (a channel setting per plug-in instance), if separate CC ranges
   per Deluge channel turn out to be too limiting.
+
+## Ideas (2026-12-18, ranked by the user's interest)
+
+- **App: Ableton Link switch.** One toggle (`set_system_settings` `link_enabled`), so there's no
+  hunting for it on the device. Quick win.
+- **Bridge: macros.** Built (2026-12-20, bridge 0.3.0 / app 0.4.0): mappings sharing a CC, each with
+  a range and a zone of the knob's travel; one `set_parameters` per slot; named and tried in the
+  Mappings tab; Grab applies zones. Tested against a fake MCP server, not yet on the device.
+  Maybe later: curves per target.
+- **Bridge: snapshot recall by CC** (`recall_parameter_snapshot`, morph via
+  `set_perform_settings`), like Zynthian snapshots. Plus generated snapshot banks from the app.
+- **Clips → Maschine patterns, standalone** (the user's main wish). **Capture is built: the Grab
+  tab.** Working (user-confirmed 2026-12-18: Strudel → kit grab). Still to do: Deluge song import,
+  Strudel export; untested: CC/pitch bend capture, synth (at-pitch) routes, Deluge clock. Make clips the Deluge way
+  (Deluge, Strudel, SC, Norns) and end up with Maschine patterns of an exact length that are live
+  playable in Idea Space scenes and arrangeable as sections, with no live recording. Write them
+  directly (`create_pattern`, pattern length, `add_notes`, `add_midi_events`, `add_modulation`,
+  `set_scene`, `create_section`) instead of recording. Possible sources:
+  - capture: the app listens to MIDI from the source for N bars at the transport's tempo and writes
+    the pattern, quantised to the bar, so the length is always right
+  - Deluge song XML from its SD card (see ~/code/deluge-xml-midi-transform): every clip → a
+    pattern, every Deluge section → a scene
+  - Strudel: query a pattern's events for N cycles and send them
+- **Record knob moves into patterns**: built into Grab (mapped CCs → modulation per step). Untested on
+  the device beyond a dry run.
+- **App: render stems** per scene and group (`export_audio`), copied back over SSH. It changes the
+  focus on the device, so not while playing.
+- **App: project setup script** (new project, kits, CC Control, tempo, scale, routing).
+- **App: device screen** (`get_hardware_screenshot`) and CPU warning (`get_performance`).
+- **Strudel in the browser → MCP directly** (CORS is open): for quick experiments, slow changes only.

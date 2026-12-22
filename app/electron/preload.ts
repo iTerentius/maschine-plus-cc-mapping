@@ -1,5 +1,10 @@
 // The only door between the window and the main process: a fixed set of calls.
 import { contextBridge, ipcRenderer } from 'electron'
+import type { GrabReport, GrabRequest, PlanLine } from './grab'
+import type { Route } from './grabcore'
+import type { MidiHub } from './midihub'
+
+export type GrabState = ReturnType<MidiHub['state']>
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 
@@ -37,6 +42,18 @@ const api = {
   exportFile: (suggested: string, text: string) => invoke<string | null>('file:export', suggested, text),
   importFile: () => invoke<{ name: string; text: string } | null>('file:import'),
   rawSweep: (channel: number, cc: number) => invoke<boolean>('midi:sweep', channel, cc),
+  sendCc: (channel: number, cc: number, value: number) => invoke<boolean>('midi:cc', channel, cc, value),
+  grabState: () => invoke<GrabState>('grab:state'),
+  grabPort: (key: string, s: { listen: boolean; thru: boolean }) => invoke<GrabState>('grab:port', key, s),
+  grabPlan: (routes: Route[], startNotes: Record<number, number>) => invoke<PlanLine[]>('grab:plan', routes, startNotes),
+  grab: (req: GrabRequest) => invoke<GrabReport>('grab:run', req),
+  onGrabProgress: (fn: (s: string) => void) => {
+    const listener = (_e: unknown, s: string) => fn(s)
+    ipcRenderer.on('grab:progress', listener)
+    return () => {
+      ipcRenderer.removeListener('grab:progress', listener)
+    }
+  },
 }
 
 contextBridge.exposeInMainWorld('ccbridge', api)

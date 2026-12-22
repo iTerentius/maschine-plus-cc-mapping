@@ -1,9 +1,10 @@
 // Mappings for the project open on the Maschine+: the CC Control group, the list of CC → parameter
 // mappings (saved to projects/<project>.txt on the SD card), and a test sweep per mapping.
+// Mappings that share a CC are a macro: shown together under a name, with a Try slider.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, mcpClient } from './api'
-import { formatMapping, newId, type Mapping } from './mapping'
-import { liveProblem, readMappingFile, targetArgs, writeMappingFile, type Row } from './mappingFile'
+import { macroKey, newId, type Mapping } from './mapping'
+import { grouped, liveProblem, readMappingFile, targetArgs, writeMappingFile, type MacroNames, type Row } from './mappingFile'
 import { Picker, type PickedTarget } from './Picker'
 
 type Project = { name: string; file: string | null; modified: boolean; group_count: number }
@@ -20,6 +21,9 @@ export function Mappings() {
   const [control, setControl] = useState<Control | null | undefined>(undefined) // undefined = not looked yet
   const [rows, setRows] = useState<Row[]>([])
   const [other, setOther] = useState<string[]>([])
+  const [macros, setMacros] = useState<MacroNames>({})
+  const [addTo, setAddTo] = useState<{ channel: number | null; cc: number } | null>(null) // "+ Target" on a CC
+  const [tryValue, setTryValue] = useState<Record<string, number>>({})
   const [savedText, setSavedText] = useState('')
   const [fileInfo, setFileInfo] = useState<{ path: string; exists: boolean } | null>(null)
   const [picked, setPicked] = useState<PickedTarget | null>(null)
@@ -39,7 +43,7 @@ export function Mappings() {
   const [problems, setProblems] = useState<Record<string, string>>({}) // mapping id → what's wrong on the device
   const [others, setOthers] = useState<{ name: string; local: boolean; device: boolean }[] | null>(null)
 
-  const text = useMemo(() => (project ? writeMappingFile(project.name, rows, other) : ''), [project, rows, other])
+  const text = useMemo(() => (project ? writeMappingFile(project.name, rows, other, macros) : ''), [project, rows, other, macros])
   const dirty = project != null && text !== savedText
 
   const nextCc = useCallback((rs: Row[]) => {
@@ -100,6 +104,8 @@ export function Mappings() {
     const parsed = readMappingFile(fileText)
     setRows(parsed.rows)
     setOther(parsed.other)
+    setMacros(parsed.macros)
+    setAddTo(null)
     setCc(String(nextCc(parsed.rows)))
     setPicked(null)
     if (parsed.errors.length) setMsg({ kind: 'warn', text: `Some lines in ${name} couldn't be read: ${parsed.errors.join('; ')}` })
@@ -113,7 +119,7 @@ export function Mappings() {
       const c = await findControl()
       const f = await api.readMappings(p.name)
       const onDevice = readMappingFile(f.text)
-      const deviceText = writeMappingFile(p.name, f.exists ? onDevice.rows : [], f.exists ? onDevice.other : [])
+      const deviceText = writeMappingFile(p.name, f.exists ? onDevice.rows : [], f.exists ? onDevice.other : [], f.exists ? onDevice.macros : {})
       const local = await api.localRead(p.name)
       // everything at once, so the local copy is never written for a half-loaded project
       setProject(p)
@@ -141,7 +147,7 @@ export function Mappings() {
       if (!project) return
       const f = await api.readMappings(project.name)
       const onDevice = readMappingFile(f.text)
-      const deviceText = writeMappingFile(project.name, f.exists ? onDevice.rows : [], f.exists ? onDevice.other : [])
+      const deviceText = writeMappingFile(project.name, f.exists ? onDevice.rows : [], f.exists ? onDevice.other : [], f.exists ? onDevice.macros : {})
       setSavedText(deviceText)
       setFileInfo({ path: f.path, exists: f.exists })
       const n = show('the file on the Maschine+', deviceText)
@@ -218,11 +224,13 @@ export function Mappings() {
     if (!picked) return
     const n = Number(cc)
     if (!Number.isInteger(n) || n < 0 || n > 127) return setMsg({ kind: 'error', text: 'The CC number must be 0-127.' })
-    const clash = rows.find((r) => r.mapping.cc === n)
+    const channel = addTo && addTo.cc === n ? addTo.channel : null
+    const targets = rows.filter((r) => macroKey(r.mapping) === macroKey({ channel, cc: n })).length
     const mapping: Mapping = {
       id: newId(),
-      channel: null,
+      channel,
       cc: n,
+      zone: null,
       group: picked.group,
       sound: picked.sound,
       slot: picked.slot,
@@ -235,12 +243,41 @@ export function Mappings() {
     const next = [...rows, { mapping, label: picked.label }]
     setRows(next)
     setPicked(null)
+    setAddTo(null)
     setCc(String(nextCc(next)))
-    setMsg(clash ? { kind: 'warn', text: `CC ${n} now moves two parameters: "${clash.label || formatMapping(clash.mapping)}" too.` } : null)
+    setMsg(
+      targets
+        ? { kind: 'ok', text: `CC ${n} is now a macro with ${targets + 1} targets. Give each its range, and a zone if it should move over only part of the knob.` }
+        : null,
+    )
   }
 
   const update = (id: string, change: Partial<Mapping>) =>
     setRows(rows.map((r) => (r.mapping.id === id ? { ...r, mapping: { ...r.mapping, ...change } } : r)))
+
+  /** Changes every mapping of a macro (its CC), keeping its name with it. */
+  const updateGroup = (key: string, change: Partial<Mapping>) => {
+    const head = rows.find((r) => macroKey(r.mapping) === key)
+    if (!head) return
+    const newKey = macroKey({ ...head.mapping, ...change })
+    if (newKey !== key && macros[key] != null) {
+      const { [key]: name, ...rest } = macros
+      setMacros({ ...rest, [newKey]: name })
+    }
+    setRows(rows.map((r) => (macroKey(r.mapping) === key ? { ...r, mapping: { ...r.mapping, ...change } } : r)))
+  }
+
+  const setZone = (m: Mapping, lo: number, hi: number) => {
+    lo = Math.max(0, Math.min(126, Math.round(lo) || 0))
+    hi = Math.max(lo + 1, Math.min(127, Math.round(hi) || 0))
+    update(m.id, { zone: lo === 0 && hi === 127 ? null : [lo, hi] })
+  }
+
+  const startAddTo = (m: Mapping) => {
+    setAddTo({ channel: m.channel, cc: m.cc })
+    setCc(String(m.cc))
+    document.querySelector('.addmapping')?.scrollIntoView({ behavior: 'smooth' })
+  }
 
   const save = () =>
     run('Saving…', async () => {
@@ -268,17 +305,33 @@ export function Mappings() {
   const withTimeout = <T,>(p: Promise<T>, ms: number, what: string) =>
     Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what} took too long and was stopped.`)), ms))])
 
-  const test = (row: Row) =>
-    run(`Testing CC ${row.mapping.cc}…`, () => withTimeout(testSweep(row), 20000, 'The test'))
+  const test = (group: Row[]) =>
+    run(`Testing CC ${group[0].mapping.cc}…`, () => withTimeout(testSweep(group), 20000, 'The test'))
 
-  const testSweep = async (row: Row) => {
+  /** The channel the CC Control sound listens on, 0-based for a MIDI status byte. */
+  const controlChannel = () => (!control || control.channel === 0 ? 0 : control.channel - 1)
+
+  // Try: send the slider's value as the knob would; the parameters move for real
+  const tryCc = (key: string, cc: number, value: number) => {
+    setTryValue((t) => ({ ...t, [key]: value }))
+    if (rawMidi) api.sendCc(controlChannel(), cc, value).catch((e) => setMsg({ kind: 'error', text: (e as Error).message }))
+    else midiOut?.send([0xb0 | controlChannel(), cc, value])
+  }
+
+  const testSweep = async (group: Row[]) => {
     {
       if (!canTest || !control) return
-      const m = row.mapping
-      const where = { ...targetArgs(m), page_index: (m.page ?? 1) - 1 }
-      const before = await api.mcp<{ pages: { parameters: { index: number; value: number; display: string }[] }[] }>('get_parameters', where)
-      const param = before.pages[0]?.parameters.find((p) => p.index === (m.knob ?? 1) - 1)
-      const channel = control.channel === 0 ? 0 : control.channel - 1
+      const m = group[0].mapping
+      // where each target is now, to put it back afterwards
+      const restore: { where: object; index: number; value: number; display: string; param: string }[] = []
+      for (const r of group) {
+        const t = r.mapping
+        const where = { ...targetArgs(t), page_index: (t.page ?? 1) - 1 }
+        const before = await api.mcp<{ pages: { parameters: { index: number; value: number; display: string }[] }[] }>('get_parameters', where)
+        const p = before.pages[0]?.parameters.find((x) => x.index === (t.knob ?? 1) - 1)
+        if (p) restore.push({ where, index: p.index, value: p.value, display: p.display, param: t.param })
+      }
+      const channel = controlChannel()
       if (midiOut) {
         const values = [...Array.from({ length: 64 }, (_, i) => i * 2), ...Array.from({ length: 64 }, (_, i) => 127 - i * 2)]
         const t0 = performance.now()
@@ -288,8 +341,11 @@ export function Mappings() {
         await api.rawSweep(channel, m.cc)
         await new Promise((r) => setTimeout(r, 500))
       }
-      if (param) await api.mcp('set_parameter', { ...where, parameter_index: param.index, value: param.value })
-      setMsg({ kind: 'ok', text: `Swept CC ${m.cc} up and down and put "${m.param}" back to ${param?.display ?? 'where it was'}. Check the Log tab if nothing moved.` })
+      for (const r of restore) await api.mcp('set_parameter', { ...r.where, parameter_index: r.index, value: r.value })
+      setMsg({
+        kind: 'ok',
+        text: `Swept CC ${m.cc} up and down and put ${restore.map((r) => `"${r.param}" back to ${r.display}`).join(', ') || 'it back'}. Check the Log tab if nothing moved.`,
+      })
     }
   }
 
@@ -365,61 +421,123 @@ export function Mappings() {
         {rows.length === 0 ? (
           <p className="muted">No mappings yet. Pick a parameter below.</p>
         ) : (
-          <table>
+          <table className="maptable">
             <thead>
               <tr>
                 <th>CC</th>
                 <th>Controls</th>
-                <th title="Parameter value at CC 0 and at CC 127">Range</th>
+                <th title="Parameter value at the bottom and at the top of the knob (or of its zone)">Range</th>
+                <th title="The part of the knob's travel (CC values) this parameter moves over. Below it the parameter stays at the range's first value, above it at the second.">Zone</th>
                 <th />
               </tr>
             </thead>
-            <tbody>
-              {rows.map((r) => {
-                const m = r.mapping
-                const problem = liveProblem(m)
-                return (
-                  <tr key={m.id}>
-                    <td>
-                      <input
-                        className="num"
-                        type="number"
-                        min={0}
-                        max={127}
-                        value={m.cc}
-                        onChange={(e) => update(m.id, { cc: Math.max(0, Math.min(127, Number(e.target.value) || 0)) })}
-                      />
-                    </td>
-                    <td>
-                      <div>{r.label || `"${m.param}"`}</div>
-                      <div className="muted small">
-                        group {m.group}
-                        {groupName(m.group) ? ` (${groupName(m.group)})` : ''} / {m.sound == null ? 'group chain' : `sound ${m.sound}`} / slot {m.slot}
-                        {m.page != null ? ` / page ${m.page} knob ${m.knob}` : ''}
-                      </div>
-                      {(problem || problems[m.id]) && <div className="error small">{problem || problems[m.id]}</div>}
-                    </td>
-                    <td className="range">
-                      <input className="num" type="number" step={0.05} min={0} max={1} value={m.min} onChange={(e) => update(m.id, { min: Math.max(0, Math.min(1, Number(e.target.value))) })} />
-                      –
-                      <input className="num" type="number" step={0.05} min={0} max={1} value={m.max} onChange={(e) => update(m.id, { max: Math.max(0, Math.min(1, Number(e.target.value))) })} />
-                    </td>
-                    <td className="actions">
-                      <button
-                        onClick={() => test(r)}
-                        disabled={!canTest || !control || dirty || !!busy}
-                        title={!canTest ? 'Connect the Maschine+ by USB to test' : dirty ? 'Save first' : 'Sweep this CC and put the knob back'}
-                      >
-                        Test
-                      </button>
-                      <button className="link" onClick={() => setRows(rows.filter((x) => x.mapping.id !== m.id))}>
-                        Remove
-                      </button>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
+            {grouped(rows).map((group) => {
+              const head = group[0].mapping
+              const key = macroKey(head)
+              const isMacro = group.length > 1
+              const ccInput = (
+                <input
+                  className="num"
+                  type="number"
+                  min={0}
+                  max={127}
+                  value={head.cc}
+                  onChange={(e) => updateGroup(key, { cc: Math.max(0, Math.min(127, Number(e.target.value) || 0)) })}
+                />
+              )
+              const testButton = (
+                <button
+                  onClick={() => test(group)}
+                  disabled={!canTest || !control || dirty || !!busy}
+                  title={!canTest ? 'Connect the Maschine+ by USB to test' : dirty ? 'Save first' : 'Sweep this CC and put the parameters back'}
+                >
+                  Test
+                </button>
+              )
+              const addButton = (
+                <button className="link" onClick={() => startAddTo(head)} title="Add another parameter to this CC (a macro)">
+                  + Target
+                </button>
+              )
+              return (
+                <tbody key={key} className={isMacro ? 'macro' : ''}>
+                  {isMacro && (
+                    <tr className="macrohead">
+                      <td>{ccInput}</td>
+                      <td colSpan={3}>
+                        <div className="row">
+                          <input
+                            className="macroname"
+                            placeholder={`Macro on CC ${head.cc}`}
+                            value={macros[key] ?? ''}
+                            onChange={(e) => setMacros({ ...macros, [key]: e.target.value })}
+                          />
+                          <span className="muted small">{group.length} targets</span>
+                          <label
+                            className="try"
+                            title={!canTest ? 'Connect the Maschine+ by USB to try' : dirty ? 'Save first: the bridge uses what is on the Maschine+' : 'Sends this CC like the knob would. The parameters really move.'}
+                          >
+                            Try
+                            <input
+                              type="range"
+                              min={0}
+                              max={127}
+                              value={tryValue[key] ?? 0}
+                              disabled={!canTest || !control || dirty}
+                              onChange={(e) => tryCc(key, head.cc, Number(e.target.value))}
+                            />
+                            <span className="num small">{tryValue[key] ?? '–'}</span>
+                          </label>
+                        </div>
+                      </td>
+                      <td className="actions">
+                        {testButton}
+                        {addButton}
+                      </td>
+                    </tr>
+                  )}
+                  {group.map((r) => {
+                    const m = r.mapping
+                    const problem = liveProblem(m)
+                    const [lo, hi] = m.zone ?? [0, 127]
+                    return (
+                      <tr key={m.id} className={isMacro ? 'target' : ''}>
+                        <td>{isMacro ? '' : ccInput}</td>
+                        <td>
+                          <div>{r.label || `"${m.param}"`}</div>
+                          <div className="muted small">
+                            group {m.group}
+                            {groupName(m.group) ? ` (${groupName(m.group)})` : ''} / {m.sound == null ? 'group chain' : `sound ${m.sound}`} / slot {m.slot}
+                            {m.page != null ? ` / page ${m.page} knob ${m.knob}` : ''}
+                          </div>
+                          {(problem || problems[m.id]) && <div className="error small">{problem || problems[m.id]}</div>}
+                        </td>
+                        <td className="range">
+                          <input className="num" type="number" step={0.05} min={0} max={1} value={m.min} onChange={(e) => update(m.id, { min: Math.max(0, Math.min(1, Number(e.target.value))) })} />
+                          –
+                          <input className="num" type="number" step={0.05} min={0} max={1} value={m.max} onChange={(e) => update(m.id, { max: Math.max(0, Math.min(1, Number(e.target.value))) })} />
+                          <button className="link invert" onClick={() => update(m.id, { min: m.max, max: m.min })} title="Reverse: the parameter goes down as the knob goes up">
+                            ⇅
+                          </button>
+                        </td>
+                        <td className={`range ${m.zone ? '' : 'fullzone'}`}>
+                          <input className="num" type="number" min={0} max={126} value={lo} onChange={(e) => setZone(m, Number(e.target.value), hi)} />
+                          –
+                          <input className="num" type="number" min={1} max={127} value={hi} onChange={(e) => setZone(m, lo, Number(e.target.value))} />
+                        </td>
+                        <td className="actions">
+                          {!isMacro && testButton}
+                          {!isMacro && addButton}
+                          <button className="link" onClick={() => setRows(rows.filter((x) => x.mapping.id !== m.id))}>
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              )
+            })}
           </table>
         )}
         <div className="row">
@@ -454,9 +572,20 @@ export function Mappings() {
         )}
       </section>
 
-      <section>
-        <h3>Add a mapping</h3>
-        <p className="muted small">Pick a parameter from the project. Only parameters the Maschine+ can automate are clickable.</p>
+      <section className="addmapping">
+        <h3>{addTo ? `Add a target to CC ${addTo.cc}` : 'Add a mapping'}</h3>
+        <p className="muted small">
+          Pick a parameter from the project. Only parameters the Maschine+ can automate are clickable.
+          {addTo ? ' It joins the macro on that CC.' : ' Give it a CC that is already used to make a macro: one knob, several parameters.'}
+          {addTo && (
+            <>
+              {' '}
+              <button className="link" onClick={() => setAddTo(null)}>
+                Cancel
+              </button>
+            </>
+          )}
+        </p>
         <Picker
           client={mcpClient}
           onPick={setPicked}

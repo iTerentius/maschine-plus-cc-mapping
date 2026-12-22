@@ -11,11 +11,13 @@
 // ---------------------------------------------------------------------------------------------
 // Mapping lines: the CC Mapper's text format.
 //   ch 1 cc 74 -> group 2 / sound 3 / slot 1 / page 6 / knob 3 / "Cutoff" [0.2..0.8]
+//   cc 21 (64..127) -> group 1 / slot 3 / page 1 / knob 2 / "Drive" [0..0.7]
+// Lines on one CC form a macro. A zone (lo..hi) limits a line to that part of the CC's travel.
 
 std::optional<BridgeMapping> parseBridgeMapping (const std::string& line, std::string& error)
 {
     static const std::regex re (
-        R"re(^\s*(?:ch(?:annel)?\s+(\d+)\s+)?cc\s+(\d+)\s*(?:->|→)\s*group\s+(\d+)\s*(?:/\s*sound\s+(\d+|\*)\s*)?/\s*slot\s+(\d+)\s*(?:/\s*page\s+(\d+)\s*)?(?:/\s*knob\s+(\d+)\s*)?/\s*"((?:[^"\\]|\\.)*)"\s*(?:\[\s*([\d.]+)\s*\.\.\s*([\d.]+)\s*\])?\s*$)re",
+        R"re(^\s*(?:ch(?:annel)?\s+(\d+)\s+)?cc\s+(\d+)\s*(?:\(\s*(\d+)\s*\.\.\s*(\d+)\s*\)\s*)?(?:->|→)\s*group\s+(\d+)\s*(?:/\s*sound\s+(\d+|\*)\s*)?/\s*slot\s+(\d+)\s*(?:/\s*page\s+(\d+)\s*)?(?:/\s*knob\s+(\d+)\s*)?/\s*"((?:[^"\\]|\\.)*)"\s*(?:\[\s*([\d.]+)\s*\.\.\s*([\d.]+)\s*\])?\s*$)re",
         std::regex::ECMAScript | std::regex::icase);
 
     std::smatch m;
@@ -29,18 +31,21 @@ std::optional<BridgeMapping> parseBridgeMapping (const std::string& line, std::s
     BridgeMapping b;
     b.channel = num (1, 0);
     b.cc = num (2, -1);
-    b.group = num (3, 0);
-    b.sound = ! m[4].matched ? 0 : (m[4].str() == "*" ? -1 : std::stoi (m[4].str()));
-    b.slot = num (5, 0);
-    b.page = num (6, 0);
-    b.knob = num (7, 0);
-    b.param = std::regex_replace (m[8].str(), std::regex (R"(\\")"), "\"");
-    b.min = m[9].matched ? std::stod (m[9].str()) : 0.0;
-    b.max = m[10].matched ? std::stod (m[10].str()) : 1.0;
+    b.zoneLo = num (3, 0);
+    b.zoneHi = num (4, 127);
+    b.group = num (5, 0);
+    b.sound = ! m[6].matched ? 0 : (m[6].str() == "*" ? -1 : std::stoi (m[6].str()));
+    b.slot = num (7, 0);
+    b.page = num (8, 0);
+    b.knob = num (9, 0);
+    b.param = std::regex_replace (m[10].str(), std::regex (R"(\\")"), "\"");
+    b.min = m[11].matched ? std::stod (m[11].str()) : 0.0;
+    b.max = m[12].matched ? std::stod (m[12].str()) : 1.0;
     b.text = line;
 
     if (b.channel < 0 || b.channel > 16) error = "channel must be 1-16";
     else if (b.cc < 0 || b.cc > 127) error = "cc must be 0-127";
+    else if (b.zoneLo < 0 || b.zoneHi > 127 || b.zoneLo >= b.zoneHi) error = "zone must be lo..hi within 0..127, lo below hi";
     else if (b.group < 1) error = "group must be 1 or more";
     else if (b.sound > 16) error = "sound must be 1-16";
     else if (b.slot < 1) error = "slot must be 1 or more";
@@ -58,13 +63,17 @@ static const char* configTemplate =
     "# One mapping per line, in the CC Mapper's format (numbers start at 1):\n"
     "#   cc 21 -> group 1 / sound 1 / slot 1 / page 4 / knob 6 / \"Cutoff\" [0..1]\n"
     "#   cc 22 -> group 1 / slot 1 / page 1 / knob 1 / \"Mix\"      (group chain)\n"
+    "# Several lines on one CC make a macro. A zone after the CC limits a line to part of the\n"
+    "# knob's travel, holding the range's ends outside it:\n"
+    "#   cc 23 (0..63)   -> group 1 / sound 1 / slot 1 / page 4 / knob 6 / \"Cutoff\" [0.2..0.9]\n"
+    "#   cc 23 (64..127) -> group 1 / sound 1 / slot 2 / page 1 / knob 2 / \"Drive\" [0..0.6]\n"
     "# 'sound *' is not supported by the bridge yet. Files are reread when they change.\n"
     "#\n"
     "# Per project: projects/<project name>.txt holds that project's mappings and is used instead of\n"
     "# the mappings in this file whenever that project is open. Settings below apply to all projects.\n"
     "#\n"
     "# Settings:\n"
-    "#   rate 20          most updates per second, per mapping (each update is an undo step)\n"
+    "#   rate 20          most updates per second, per plug-in slot (each update is an undo step)\n"
     "#   log all          log every MIDI message: all | cc | none\n"
     "#   host 127.0.0.1   the MCP server (port 3019)\n"
     "rate 20\n"
@@ -183,6 +192,7 @@ void Bridge::loadConfig (bool force)
                     m.verified = old.verified;
                     m.disabled = old.disabled;
                     m.sent = old.sent;
+                    m.sentValue = old.sentValue;
                     m.page = old.page; // filled in by verify()
                     m.knob = old.knob;
                 }
@@ -391,15 +401,21 @@ void Bridge::handle (const Msg& msg)
                 m.pending = msg.d2;
 }
 
+// Sends what changed: one set_parameters call per plug-in slot, so a macro's targets in one
+// slot move together, and at most `rate` calls per second per slot.
 void Bridge::sendPending()
 {
     const double now = nowMs();
     if (now < backoffUntilMs) return;
     const double interval = 1000.0 / ratePerSecond;
 
+    using Key = std::tuple<int, int, int>;
+    std::map<Key, std::vector<BridgeMapping*>> batches;
     for (auto& m : mappings)
     {
-        if (m.disabled || m.pending < 0 || m.pending == m.sent || now - m.lastSendMs < interval) continue;
+        if (m.disabled || m.pending < 0 || m.pending == m.sent) continue;
+        const Key key { m.group, m.sound, m.slot };
+        if (now - lastSendMs[key] < interval) continue;
         if (! m.verified)
         {
             m.verified = verify (m);
@@ -410,32 +426,67 @@ void Bridge::sendPending()
                 continue;
             }
         }
-        const int value = m.pending;
-        auto args = targetArgs (m);
-        auto* o = args.getDynamicObject();
-        o->setProperty ("page_index", m.page - 1);
-        o->setProperty ("parameter_index", m.knob - 1);
-        o->setProperty ("value", m.min + (value / 127.0) * (m.max - m.min));
+        // outside its zone a target holds still: nothing to send
+        if (std::abs (m.valueFor (m.pending) - m.sentValue) < 1e-9) { m.sent = m.pending; continue; }
+        batches[key].push_back (&m);
+    }
+
+    for (auto& [key, batch] : batches)
+    {
+        auto args = targetArgs (*batch.front());
+        juce::Array<juce::var> params;
+        juce::String what;
+        for (auto* m : batch)
+        {
+            auto* p = new juce::DynamicObject();
+            p->setProperty ("page_index", m->page - 1);
+            p->setProperty ("parameter_index", m->knob - 1);
+            p->setProperty ("value", m->valueFor (m->pending));
+            params.add (juce::var (p));
+        }
+        args.getDynamicObject()->setProperty ("parameters", params);
 
         juce::String error;
         double ms = 0;
-        auto res = mcpCall ("set_parameter", args, error, ms);
+        auto res = mcpCall ("set_parameters", args, error, ms);
         ++calls;
         callMsTotal += ms;
         callMsMax = juce::jmax (callMsMax, ms);
-        m.lastSendMs = nowMs();
+        lastSendMs[key] = nowMs();
         if (error.isNotEmpty())
         {
             ++failures;
-            log ("set_parameter failed (" + juce::String (ms, 1) + " ms): " + error);
+            log ("set_parameters failed (" + juce::String (ms, 1) + " ms): " + error);
             if (session.empty()) { backoffUntilMs = now + 2000; return; }
-            m.sent = value; // don't retry the same value on a tool error
+            // Nothing was set. Check each again before the next try (a knob that changed is
+            // then skipped alone), and don't retry these values.
+            for (auto* m : batch)
+            {
+                m->sent = m->pending;
+                if (batch.size() > 1) m->verified = false;
+            }
             continue;
         }
-        m.sent = value;
+        // the parameters afterwards, for the log: [{name, display, ...}] or {parameters: [...]}
+        const juce::var* after = res.isArray() ? &res : res["parameters"].isArray() ? &res["parameters"] : nullptr;
+        for (size_t i = 0; i < batch.size(); ++i)
+        {
+            auto* m = batch[i];
+            m->sent = m->pending;
+            m->sentValue = m->valueFor (m->pending);
+            if (logEveryMessage || logCcOnly)
+            {
+                juce::String display;
+                if (after != nullptr)
+                    for (auto& p : *after->getArray())
+                        if ((int) p["page_index"] == m->page - 1 && (int) p["index"] == m->knob - 1) display = p["display"].toString();
+                what << (what.isEmpty() ? "" : ", ") << juce::String (m->param) << " = "
+                     << (display.isNotEmpty() ? display : juce::String (m->sentValue, 3));
+            }
+        }
         if (logEveryMessage || logCcOnly)
-            log ("set cc " + juce::String (m.cc) + "=" + juce::String (value) + " -> " + juce::String (m.param) + " = "
-                 + res["parameter"]["display"].toString() + " (" + juce::String (ms, 1) + " ms)");
+            log ("set cc " + juce::String (batch.front()->cc) + "=" + juce::String (batch.front()->pending) + " -> " + what + " ("
+                 + juce::String (ms, 1) + " ms)");
     }
 }
 
@@ -445,7 +496,7 @@ void Bridge::report()
     double ms = 0;
     auto perf = mcpCall ("get_performance", juce::var (new juce::DynamicObject()), error, ms);
     log ("stats: midi " + juce::String ((juce::int64) received) + ", cc " + juce::String ((juce::int64) ccs)
-         + ", set_parameter " + juce::String ((juce::int64) calls) + " (avg "
+         + ", set_parameters " + juce::String ((juce::int64) calls) + " (avg "
          + juce::String (calls ? callMsTotal / (double) calls : 0.0, 1) + " ms, max " + juce::String (callMsMax, 1) + " ms), failed "
          + juce::String ((juce::int64) failures) + ", dropped " + juce::String ((juce::int64) dropped.load())
          + (error.isEmpty() ? ", cpu " + juce::String ((double) perf["cpu_load_percent"], 1) + "%, overloads "

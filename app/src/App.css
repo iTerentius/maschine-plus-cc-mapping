@@ -282,3 +282,80 @@ td.actions {
   color: var(--muted);
   cursor: not-allowed;
 }
+
+/* Grab */
+.grab table {
+  border-collapse: collapse;
+  margin: 0.4rem 0;
+}
+.grab td {
+  padding: 0.2rem 0.8rem 0.2rem 0;
+  vertical-align: middle;
+}
+.grab .tag {
+  margin-left: 0.5rem;
+  font-size: 0.75em;
+  padding: 0 0.35rem;
+  border-radius: 0.3rem;
+  background: #2d4a3a;
+  color: #9fe0b8;
+}
+.grab .chan {
+  min-width: 1.9rem;
+  padding: 0.1rem 0.3rem;
+  opacity: 0.55;
+}
+.grab .chan.recent {
+  opacity: 1;
+}
+.grab .chan.on {
+  opacity: 1;
+  background: #2d6a4a;
+  border-color: #4fbf85;
+}
+.grab button.big {
+  font-size: 1.1em;
+  padding: 0.5rem 1.4rem;
+}
+.grab .report {
+  margin: 0.5rem 0 0;
+  padding-left: 1.2rem;
+}
+.grab .plan {
+  margin: 0.3rem 0 0.6rem;
+  padding-left: 1.2rem;
+}
+.grab .plan li {
+  margin: 0.2rem 0;
+}
+.grab .startnote input {
+  width: 4rem;
+}
+/* Macros: mappings sharing a CC, under a header row with the name and Try */
+tbody.macro tr.macrohead td {
+  background: var(--accent-bg);
+  border-bottom: none;
+}
+tbody.macro tr.target td:nth-child(2) {
+  padding-left: 1.4rem;
+  border-left: 2px solid var(--accent);
+}
+input.macroname {
+  min-width: 12rem;
+  font-weight: 600;
+}
+label.try {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+label.try input[type='range'] {
+  width: 11rem;
+}
+button.invert {
+  margin-left: 0.3rem;
+}
+td.fullzone input {
+  opacity: 0.55;
+}

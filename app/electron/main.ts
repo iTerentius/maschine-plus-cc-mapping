@@ -3,6 +3,9 @@ import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'n
 import { basename, join } from 'node:path'
 import { BRIDGE_DIR, Device, GROUP_PATH, PLUGIN_NAME, checkHost, legalFileName, projectMappingPath, q } from './device'
 import { McpClient } from './mcp'
+import { MidiHub } from './midihub'
+import { resolveRoutes, runGrab, type GrabRequest } from './grab'
+import type { Route } from './grabcore'
 
 // USB links first (fixed addresses, no name lookup), then the network name. One Maschine+ on a USB
 // cable answers on all three.
@@ -200,79 +203,80 @@ handle('file:import', async () => {
   return { name: basename(r.filePaths[0]), text: readFileSync(r.filePaths[0], 'utf8') }
 })
 
-// Linux: Chromium's Web MIDI doesn't list USB devices there, so the Test sweep is sent from here.
-// First choice is the ALSA sequencer (aseqsend, from alsa-utils): it shares the port with other
-// programs, such as SuperCollider. Opening the raw device (/dev/snd/midiC<card>D0) instead waits
-// for as long as anything else has the port, so that's only the fallback, and opened non-blocking.
-// On a Mac, Web MIDI (CoreMIDI) is used in the window.
-type MidiRoute = { kind: 'seq'; port: string } | { kind: 'raw'; path: string }
-
-async function linuxMidiRoute(): Promise<MidiRoute | null> {
-  if (process.platform !== 'linux') return null
-  const { execFile } = await import('node:child_process')
-  const seqPort = await new Promise<string | null>((resolve) =>
-    execFile('aseqsend', ['-l'], { timeout: 3000 }, (err, stdout) => {
-      if (err) return resolve(null)
-      // " 20:0    MASCHINE Plus    MASCHINE Plus MIDI 1"
-      const m = stdout.match(/^\s*(\d+:\d+)\s+.*MASCHINE Plus/im)
-      resolve(m ? m[1] : null)
-    }),
-  )
-  if (seqPort) return { kind: 'seq', port: seqPort }
-  const { readFileSync, existsSync } = await import('node:fs')
-  try {
-    const m = readFileSync('/proc/asound/cards', 'utf8').match(/^\s*(\d+)\s+\[[^\]]*\]:.*MASCHINE Plus/im)
-    const path = m ? `/dev/snd/midiC${m[1]}D0` : null
-    return path && existsSync(path) ? { kind: 'raw', path } : null
-  } catch {
-    return null
+// Grab: MIDI inputs on this computer → new Maschine patterns of an exact length.
+let hub: MidiHub | null = null
+const portsFile = () => join(app.getPath('userData'), 'grab-ports.json')
+function getHub() {
+  if (!hub) {
+    hub = new MidiHub()
+    try {
+      const saved = JSON.parse(readFileSync(portsFile(), 'utf8')) as Record<string, { listen: boolean; thru: boolean }>
+      for (const [k, v] of Object.entries(saved)) hub.set(k, v)
+    } catch {
+      /* first run */
+    }
+    // pick up devices plugged in later
+    setInterval(() => {
+      try {
+        hub!.sync()
+        hub!.checkOut(hub!.ports())
+      } catch {
+        /* MIDI unavailable: reported by grab:state */
+      }
+    }, 3000).unref()
   }
+  return hub
 }
 
-handle('midi:raw', async () => {
-  const r = await linuxMidiRoute()
-  return r ? (r.kind === 'seq' ? `ALSA sequencer ${r.port}` : r.path) : null
+handle('grab:state', async () => getHub().state())
+handle('grab:port', async (key: string, s: { listen: boolean; thru: boolean }) => {
+  const h = getHub()
+  h.set(key, s)
+  writeFileSync(portsFile(), JSON.stringify(h.settings(), null, 1))
+  return h.state()
 })
+handle('grab:plan', async (routes: Route[], startNotes: Record<number, number>) => resolveRoutes(need().mcp, routes, startNotes))
+handle('grab:run', async (req: GrabRequest) =>
+  runGrab(
+    getHub(),
+    need().mcp,
+    req,
+    (s) => BrowserWindow.getAllWindows()[0]?.webContents.send('grab:progress', s),
+    // the mappings the bridge uses for the open project: its own file, else mappings.txt
+    async () => {
+      const d = need()
+      const project = (await d.mcp.call<{ name: string }>('get_project')).name
+      const own = await d.readMappings(project)
+      if (own.exists) return own.text
+      const r = await d.sh(`cat ${q(`${BRIDGE_DIR}/mappings.txt`)}`)
+      return r.code === 0 ? r.stdout : null
+    },
+  ),
+)
+
+// Test sweep from the main process (Chromium's Web MIDI on Linux doesn't list USB devices). It goes
+// through the ALSA sequencer / CoreMIDI via RtMidi, shared with other programs such as SuperCollider:
+// never by opening the raw device, which would lock everyone else out of the port.
+handle('midi:raw', async () => getHub().maschinePort())
 
 handle('midi:sweep', async (channel: number, cc: number) => {
-  const route = await linuxMidiRoute()
-  if (!route) throw new Error('No Maschine+ MIDI port: connect it by USB.')
+  const h = getHub()
+  if (!h.maschinePort()) throw new Error('No Maschine+ MIDI port: connect it by USB.')
   const values = [...Array.from({ length: 64 }, (_, i) => i * 2), ...Array.from({ length: 64 }, (_, i) => 127 - i * 2)]
   const status = 0xb0 | (channel & 0x0f)
-  const pause = () => new Promise((r) => setTimeout(r, 25))
+  for (const v of values) {
+    if (!h.send([status, cc & 0x7f, v])) throw new Error("Couldn't send to the Maschine+ MIDI port.")
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  return true
+})
 
-  if (route.kind === 'seq') {
-    const { execFile } = await import('node:child_process')
-    const hex = (b: number) => b.toString(16).padStart(2, '0')
-    for (const v of values) {
-      await new Promise<void>((resolve, reject) =>
-        execFile('aseqsend', ['-p', route.port, `${hex(status)} ${hex(cc & 0x7f)} ${hex(v)}`], { timeout: 2000 }, (err, _o, stderr) =>
-          err ? reject(new Error(`aseqsend: ${stderr.trim() || err.message}`)) : resolve(),
-        ),
-      )
-      await pause()
-    }
-    return true
-  }
-
-  const { open } = await import('node:fs/promises')
-  const { constants } = await import('node:fs')
-  let f
-  try {
-    f = await open(route.path, constants.O_WRONLY | constants.O_NONBLOCK)
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EBUSY')
-      throw new Error('Another program (SuperCollider, a DAW, …) has the Maschine+ MIDI port. Close it, or install alsa-utils so the app can share the port.')
-    throw e
-  }
-  try {
-    for (const v of values) {
-      await f.write(Buffer.from([status, cc & 0x7f, v]))
-      await pause()
-    }
-  } finally {
-    await f.close()
-  }
+// one CC value, as a knob would send it (the macro Try slider)
+handle('midi:cc', async (channel: number, cc: number, value: number) => {
+  const h = getHub()
+  if (!h.maschinePort()) throw new Error('No Maschine+ MIDI port: connect it by USB.')
+  if (!h.send([0xb0 | (channel & 0x0f), cc & 0x7f, Math.max(0, Math.min(127, Math.round(value)))]))
+    throw new Error("Couldn't send to the Maschine+ MIDI port.")
   return true
 })
 
@@ -319,12 +323,29 @@ async function runShots(file: string) {
   app.quit()
 }
 
+// One copy at a time: a second start brings the open window forward instead (two copies would both
+// make a "CC Bridge" MIDI port, and programs would send to whichever they find first).
+if (!process.env.CCBRIDGE_SHOTS && !app.requestSingleInstanceLock()) app.quit()
+app.on('second-instance', () => {
+  const w = BrowserWindow.getAllWindows()[0]
+  if (!w) return
+  if (w.isMinimized()) w.restore()
+  w.show()
+  w.focus()
+})
+
 app.whenReady().then(() => {
   // Web MIDI for the "Test" button (a CC sweep through the USB MIDI port)
   // (Electron asks for 'midiSysex' even when the page only wants plain MIDI)
   const midi = (permission: string) => permission === 'midi' || permission === 'midiSysex'
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(midi(permission)))
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => midi(permission))
+  // the app's own MIDI port exists from the start, so Strudel or SuperCollider can find it
+  try {
+    getHub().sync()
+  } catch (e) {
+    console.error((e as Error).message)
+  }
   if (process.env.CCBRIDGE_SHOTS) return void runShots(process.env.CCBRIDGE_SHOTS)
   createWindow()
   app.on('activate', () => {

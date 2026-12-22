@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 import { api, type Status } from './api'
 import { Mappings } from './Mappings'
+import { Grab } from './Grab'
 import { Setup, bridgeState } from './Setup'
 
-type Tab = 'setup' | 'mappings' | 'log'
+type Tab = 'setup' | 'mappings' | 'grab' | 'log'
 
 export default function App() {
   const [host, setHost] = useState(() => localStorage.getItem('ccbridge-host') ?? '')
@@ -126,6 +127,9 @@ export default function App() {
             <button className={tab === 'mappings' ? 'sel' : ''} onClick={() => setTab('mappings')} disabled={!ready}>
               Mappings
             </button>
+            <button className={tab === 'grab' ? 'sel' : ''} onClick={() => setTab('grab')} disabled={!status?.app}>
+              Grab
+            </button>
             <button className={tab === 'log' ? 'sel' : ''} onClick={() => setTab('log')} disabled={!status?.ssh}>
               Log
             </button>
@@ -136,6 +140,11 @@ export default function App() {
             {ready && (
               <div hidden={tab !== 'mappings'}>
                 <Mappings />
+              </div>
+            )}
+            {status?.app && (
+              <div hidden={tab !== 'grab'}>
+                <Grab visible={tab === 'grab'} />
               </div>
             )}
             {tab === 'log' && <Log />}
