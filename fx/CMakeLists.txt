@@ -73,6 +73,25 @@ target_link_libraries(Slicer PRIVATE juce::juce_audio_processors juce::juce_audi
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 target_link_options(Slicer_VST3 PRIVATE -static-libstdc++ -static-libgcc)
 
+# Spectral: FFT freeze/smear effect (C++, needs an FFT; see Source/Spectral.cpp).
+juce_add_plugin(Spectral
+    PRODUCT_NAME "Spectral"
+    COMPANY_NAME "MPlus Tools"
+    BUNDLE_ID "local.mplustools.Spectral"
+    PLUGIN_MANUFACTURER_CODE Mplt
+    PLUGIN_CODE Spct
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    FORMATS VST3
+    VST3_CATEGORIES Fx Spatial)
+target_sources(Spectral PRIVATE Source/Spectral.cpp)
+target_compile_definitions(Spectral PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(Spectral PRIVATE juce::juce_audio_processors juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+target_link_options(Spectral_VST3 PRIVATE -static-libstdc++ -static-libgcc)
+
 # Test host: loads a built VST3, checks parameters and state, renders and times it
 # (cmake -DMPLUSFX_HOST=ON; see tests/host.cpp).
 option(MPLUSFX_HOST "Build fx_host" OFF)

@@ -56,8 +56,8 @@ Modulation:
   Today the same works from Strudel: a CC pattern on a macro's CC.
 
 Other effects, not started:
-- Spectral freeze/smear (`~fxg[\spectral]`): needs an FFT, so a C++ effect rather than Faust; the
-  wrapper's parameter handling would carry over.
+- ~~Spectral freeze/smear~~: done 2026-12-23 (`fx/Source/Spectral.cpp`). Possible extras from SuperDirt's
+  spectral set: bin shift, brick-wall high/low, scramble, comb.
 - Stutter (`~fxg[\stutter]`): shares PitchGate's buffer code.
 - Untested on the device: whether older projects keep their settings now that stepped controls
   are stepped parameters (2026-12-22); Crumb's one crash when loaded from the hardware browser.

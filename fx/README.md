@@ -10,6 +10,7 @@ Each effect is a Faust `.dsp` file; `Source/FaustFx.cpp` wraps any of them as a 
 | Shimmer | `~fxg[\shimmer]` (ilfx_cores.scd) | 4-grain pitch shifter like SC's `PitchShift`, plus optional feedback and grain size |
 | PitchGate | `~fxg[\pitchGate]` (ilfx_cores.scd) | rhythmic record/replay gate with a pitch glide; Sync locks steps to Maschine's beat |
 | Chop | new | 16-step trance gate on Maschine's beat: per-step On/Off, length, attack/release, depth, swing, shift, stereo offset; Mode Volume, Low-pass or High-pass (Off steps close a filter to Cutoff, with Resonance) |
+| Spectral | `~fxg[\spectral]` (ilfx_cores.scd) | FFT freeze and smear (PV_Freeze, PV_MagSmear): Size 256-4096, Freeze On/Off (a square LFO on it gives rhythmic freezes), Smear 0-64 bins, Frz/Smear crossfade, Mix, Output. Latency one FFT size, reported to the host; dry is delayed to match. C++ (`Source/Spectral.cpp`) |
 | Slicer (instrument) | Zynthian `slicer-patch.scd` | plays the sample library (`User Content`): Pack and Folder knobs pick a folder; each note plays the next file (Seq) or a random one (Rand), sliced, `(note - 60) mod Slices` picks the slice. C++ (`Source/Slicer.cpp`), not Faust |
 
 Each `.dsp` header lists its knob pages and any differences from the SC version.
@@ -77,5 +78,6 @@ fx_host dist/Crumb.vst3 out.wav mode=1 delaytime=0.125     # param=value by name
 test signal, reports NaN/silence and CPU. It is linked statically enough to run on the Maschine+ too
 (`/lib/ld-linux-x86-64.so.2 /tmp/fx_host …`), which measures CPU on the device's Atom.
 On the device (44.1 kHz, one core, one LFO running): Greyhole 7%, Crumb 4%, Shimmer 2.3%,
-PitchGate 1.4%, Chop 1.4%, Slicer 0.3-1.8% depending on voices.
+PitchGate 1.4%, Chop 1.4%, Slicer 0.3-1.8% depending on voices, Spectral about 2-2.5% (measured
+with a project playing, as 1.5x Chop at the same time).
 `FX_SIGNAL=dc` feeds a constant 0.5 instead of the test signal, so the output shows a gate's shape.
