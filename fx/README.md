@@ -9,7 +9,7 @@ Each effect is a Faust `.dsp` file; `Source/FaustFx.cpp` wraps any of them as a 
 | Crumb | `0_startup/_synthdefs/biscuit.scd` | 8-bit crusher modelled on the OTO Biscuit: per-bit On/Off/Inv, 4 FX modes, LP/BP/HP morph filter |
 | Shimmer | `~fxg[\shimmer]` (ilfx_cores.scd) | 4-grain pitch shifter like SC's `PitchShift`, plus optional feedback and grain size |
 | PitchGate | `~fxg[\pitchGate]` (ilfx_cores.scd) | rhythmic record/replay gate with a pitch glide; Sync locks steps to Maschine's beat |
-| Chop | new | 16-step trance gate on Maschine's beat: per-step On/Off, length, attack/release, depth, swing, shift, stereo offset |
+| Chop | new | 16-step trance gate on Maschine's beat: per-step On/Off, length, attack/release, depth, swing, shift, stereo offset; Mode Volume, Low-pass or High-pass (Off steps close a filter to Cutoff, with Resonance) |
 | Slicer (instrument) | Zynthian `slicer-patch.scd` | plays the sample library (`User Content`): Pack and Folder knobs pick a folder; each note plays the next file (Seq) or a random one (Rand), sliced, `(note - 60) mod Slices` picks the slice. C++ (`Source/Slicer.cpp`), not Faust |
 
 Each `.dsp` header lists its knob pages and any differences from the SC version.
@@ -49,6 +49,10 @@ tools/mcpcall.sh rescan_custom_vsts '{}'      # from the repo root
 
 Restart the Maschine+ afterwards: its plug-in menu only refreshes on boot, and a plug-in already in
 use keeps the old `.so` until then. They appear under VST3 › MPlus Tools as effects.
+
+Maschine stores a plug-in's parameter names in the project. When an update renames a parameter or
+fills a blank spacer slot, saved projects show garbage names in those slots. Fix: add the plug-in
+again, copy the settings across and remove the old copy. Newly added copies are fine.
 
 ## Writing a new effect
 

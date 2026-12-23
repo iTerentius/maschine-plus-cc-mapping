@@ -10,3 +10,4 @@ app/dist-electron/
 # built by vst/build.sh, copied in by `npm run resources`
 app/resources/*.vst3/
 fx/build/
+fx/build-host/

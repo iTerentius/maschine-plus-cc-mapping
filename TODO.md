@@ -43,7 +43,7 @@
 ## MPlus FX ideas (2026-12-22)
 
 Chop (step gate), the user's take:
-- **Filter mode**: Off steps close a filter instead of the volume. Most interesting of the three.
+- ~~**Filter mode**~~: done 2026-12-23 (Mode Volume / Low-pass / High-pass, Cutoff, Resonance on page 4).
 - Per-step level (accents): not wanted for now. Binary steps are easier, and Attack/Release/Depth
   already smooth them.
 - Per-step probability: maybe later. The user usually avoids randomness until they want it, so

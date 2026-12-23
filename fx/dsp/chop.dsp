@@ -4,8 +4,11 @@
 // closes. Swing delays every second step; Shift rotates the pattern; Stereo plays the right
 // channel's pattern a few steps later for ping-pong chopping.
 // Rate 'Free' runs at Free Rate (steps per second) instead of following the beat.
+// Mode Low-pass / High-pass: an Off step closes a filter down (or up) to Cutoff instead of
+// turning the volume down; Depth, Attack and Release shape the sweep the same way.
 //   page 1: Rate Steps Length Depth Attack Release Swing Shift
-//   page 2: Step 1-8   page 3: Step 9-16   page 4: Stereo, Free Rate, Mix
+//   page 2: Step 1-8   page 3: Step 9-16
+//   page 4: Stereo, Free Rate, Mix, Mode, Cutoff, Resonance
 declare name "Chop";
 import("stdfaust.lib");
 
@@ -39,6 +42,9 @@ s16 = nentry("[27]Step 16[style:menu{'Off':0;'On':1}]", 1, 0, 1, 1);
 stereo   = nentry("[30]Stereo", 0, 0, 15, 1);   // right channel runs this many steps behind
 freeRate = hslider("[31]Free Rate[unit:Hz][scale:log]", 8, 0.25, 64, 0.01);
 mix      = hslider("[32]Mix", 1, 0, 1, 0.01) : si.smoo;
+mode     = nentry("[33]Mode[style:menu{'Volume':0;'Low-pass':1;'High-pass':2}]", 0, 0, 2, 1);
+cutoff   = hslider("[34]Cutoff[unit:Hz][scale:log]", 400, 20, 20000, 1) : si.smoo;
+reso     = hslider("[35]Resonance[scale:log]", 0.7, 0.5, 10, 0.01) : si.smoo;
 
 // filled by the plug-in wrapper from Maschine's transport, not knobs
 bpm  = hslider("bpm[host:bpm]", 120, 20, 999, 0);
@@ -78,7 +84,17 @@ with {
 };
 gain(offset) = 1 - depth * (1 - env(open(offset)));
 
-chopL(x) = x * (1 - mix) + x * gain(0) * mix;
-chopR(x) = x * (1 - mix) + x * gain(stereo) * mix;
+// The gate as volume, or as a cutoff sweep between Cutoff (closed) and fully open.
+// The sweep is exponential, so it moves evenly in pitch.
+shaped(offset, x) = (x * g, (x : fi.svf.lp(fLP, reso)), (x : fi.svf.hp(fHP, reso))) : ba.selectn(3, int(mode))
+with {
+    g = gain(offset);
+    nyq = 0.45 * ma.SR;
+    fLP = min(nyq, cutoff * pow(18000 / cutoff, g));
+    fHP = min(nyq, cutoff * pow(20 / cutoff, g));
+};
+
+chopL(x) = x * (1 - mix) + shaped(0, x) * mix;
+chopR(x) = x * (1 - mix) + shaped(stereo, x) * mix;
 
 process = chopL, chopR;
